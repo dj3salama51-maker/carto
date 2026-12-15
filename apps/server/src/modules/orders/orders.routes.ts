@@ -29,7 +29,9 @@ const createOrderSchema = z.object({
     })
     .optional(),
   promoCode: z.string().max(24).optional(),
-  paymentMethod: z.enum(['cash', 'card', 'wallet']).default('cash'),
+  paymentMethod: z.enum(['cash', 'card', 'wallet', 'instapay']).default('cash'),
+  paymentReference: z.string().max(80).optional(),
+  instapaySender: z.string().max(120).optional(),
   tipAmount: z.number().min(0).max(200).default(0),
   scheduledFor: z.string().max(60).optional(),
   notes: z.string().max(300).optional(),
@@ -65,6 +67,16 @@ const reviewSchema = z.object({
   storeRating: z.number().int().min(1).max(5),
   driverRating: z.number().int().min(1).max(5),
   comment: z.string().max(300).optional(),
+});
+
+const instapayConfirmSchema = z.object({
+  referenceCode: z.string().min(4).max(80),
+  senderInfo: z.string().max(120).optional(),
+});
+
+const adminPaymentStatusSchema = z.object({
+  paymentStatus: z.enum(['paid', 'unpaid', 'refunded']),
+  adminNote: z.string().max(200).optional(),
 });
 
 export function createOrdersRouter(ordersService: OrdersService): Router {
@@ -270,6 +282,53 @@ export function createOrdersRouter(ordersService: OrdersService): Router {
           parsed.data
         );
         res.status(201).json({ order });
+      } catch (err) {
+        res.status(400).json({ error: (err as Error).message });
+      }
+    }
+  );
+
+  router.post(
+    '/orders/:id/instapay-confirm',
+    requireAuth,
+    requireRole('customer'),
+    (req: AuthenticatedRequest, res) => {
+      const parsed = instapayConfirmSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Valid InstaPay transfer reference code is required' });
+        return;
+      }
+      try {
+        const order = ordersService.submitOrderInstaPayReference(
+          String(req.params.id),
+          req.auth!.userId,
+          parsed.data.referenceCode,
+          parsed.data.senderInfo ?? ''
+        );
+        res.json({ order });
+      } catch (err) {
+        res.status(400).json({ error: (err as Error).message });
+      }
+    }
+  );
+
+  router.patch(
+    '/admin/orders/:id/payment-status',
+    requireAuth,
+    requireRole('admin'),
+    (req, res) => {
+      const parsed = adminPaymentStatusSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid paymentStatus payload' });
+        return;
+      }
+      try {
+        const order = ordersService.updateOrderPaymentStatus(
+          String(req.params.id),
+          parsed.data.paymentStatus,
+          parsed.data.adminNote ?? ''
+        );
+        res.json({ order });
       } catch (err) {
         res.status(400).json({ error: (err as Error).message });
       }

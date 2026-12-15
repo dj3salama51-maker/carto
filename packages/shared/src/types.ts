@@ -1,6 +1,12 @@
 export type UserRole = 'customer' | 'driver' | 'admin' | 'merchant';
 
-export type PaymentMethod = 'cash' | 'card' | 'wallet';
+export type PaymentMethod = 'cash' | 'card' | 'wallet' | 'instapay';
+
+export type OrderPaymentStatus =
+  | 'unpaid'
+  | 'pending_verification'
+  | 'paid'
+  | 'refunded';
 
 export type LanguageCode = 'ar' | 'en';
 
@@ -250,6 +256,9 @@ export interface Order {
   deliveryLng: number;
   deliveryDetails: AddressDetails | null;
   paymentMethod: PaymentMethod;
+  paymentStatus?: OrderPaymentStatus;
+  paymentReference?: string | null;
+  instapaySender?: string | null;
   tipAmount?: number;
   surgeMultiplier?: number;
   zoneId?: string | null;
@@ -360,11 +369,33 @@ export interface WalletTopUpRequest {
 
 export interface PaymentReceivingConfig {
   instapayHandle: string;
+  instapayLink: string;
+  instapayReceiverName: string;
+  instapayWebhookConfigured?: boolean;
   vodafoneCashNumber: string;
   bankAccountInfo: string;
   paymobEnabled: boolean;
   stripeEnabled: boolean;
   minTopUpEgp: number;
+}
+
+export interface InstaPayReceipt {
+  id: string;
+  amount: number;
+  referenceCode: string;
+  senderInfo: string;
+  status: 'unmatched' | 'matched';
+  matchedTarget: string | null;
+  createdAt: string;
+}
+
+export interface InstaPayWebhookResult {
+  matched: boolean;
+  matchedType: 'topup' | 'order' | 'receipt_stored';
+  targetId?: string;
+  receiptId: string;
+  amount: number;
+  referenceCode: string;
 }
 
 export interface AIChatResponse {

@@ -9,6 +9,7 @@ import {
   type AIChatResponse,
   type DriverProfile,
   type GeocodeResult,
+  type InstaPayWebhookResult,
   type Order,
   type OrderMessage,
   type PaymentReceivingConfig,
@@ -1499,5 +1500,196 @@ describe('Carto Production Readiness & Multi-API AI Pool', () => {
       }),
     });
     assert.equal(adminNewLoginRes.status, 200);
+  });
+
+  it('supports direct InstaPay checkout, ipn.eg config, auto-confirm webhook & wallet top-up receipt matching', async () => {
+    // 1. Login admin (password updated in prior test) & configure InstaPay receiving details
+    const adminLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: config.adminEmail,
+        password: 'NewAdminPass!2026',
+      }),
+    });
+    assert.equal(adminLogin.status, 200);
+    const freshAdminToken = ((await adminLogin.json()) as { token: string }).token;
+
+    const saveCfgRes = await fetch(`${baseUrl}/api/admin/payment-config`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${freshAdminToken}`,
+      },
+      body: JSON.stringify({
+        instapayHandle: 'carto.eg@instapay',
+        instapayLink: 'https://ipn.eg/S/carto/instapay',
+        instapayReceiverName: 'Carto Egypt Co',
+      }),
+    });
+    assert.equal(saveCfgRes.status, 200);
+
+    const ipnInfoRes = await fetch(`${baseUrl}/api/admin/instapay-webhook-info`, {
+      headers: { Authorization: `Bearer ${freshAdminToken}` },
+    });
+    assert.equal(ipnInfoRes.status, 200);
+    const ipnInfo = (await ipnInfoRes.json()) as { secret: string; webhookUrl: string };
+    assert.ok(ipnInfo.secret.startsWith('ipn_'));
+
+    // 2. Customer reads config and places an InstaPay order
+    const custLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'guard@example.com', password: 'Password123' }),
+    });
+    const custToken = ((await custLogin.json()) as { token: string }).token;
+
+    const cfgPublic = (await (
+      await fetch(`${baseUrl}/api/wallet/payment-config`)
+    ).json()) as { config: PaymentReceivingConfig };
+    assert.equal(cfgPublic.config.instapayHandle, 'carto.eg@instapay');
+    assert.equal(cfgPublic.config.instapayLink, 'https://ipn.eg/S/carto/instapay');
+    assert.equal(cfgPublic.config.instapayReceiverName, 'Carto Egypt Co');
+    assert.equal(cfgPublic.config.instapayWebhookConfigured, true);
+
+    const storesList = (await (await fetch(`${baseUrl}/api/stores`)).json()) as {
+      stores: Store[];
+    };
+    const storeId = storesList.stores[0].id;
+    const storeDetail = (await (await fetch(`${baseUrl}/api/stores/${storeId}`)).json()) as {
+      products: Product[];
+    };
+    const availProd = storeDetail.products.find((p) => p.isAvailable)!;
+
+    const ipnOrderRes = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${custToken}`,
+      },
+      body: JSON.stringify({
+        storeId,
+        items: [{ productId: availProd.id, quantity: 1 }],
+        deliveryAddress: 'Cairo',
+        deliveryLat: 30.0444,
+        deliveryLng: 31.2357,
+        paymentMethod: 'instapay',
+      }),
+    });
+    assert.equal(ipnOrderRes.status, 201);
+    const ipnOrder = ((await ipnOrderRes.json()) as { order: Order }).order;
+    assert.equal(ipnOrder.paymentMethod, 'instapay');
+    assert.equal(ipnOrder.paymentStatus, 'unpaid');
+
+    // Customer submits InstaPay transfer reference -> pending_verification
+    const confirmRefRes = await fetch(`${baseUrl}/api/orders/${ipnOrder.id}/instapay-confirm`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${custToken}`,
+      },
+      body: JSON.stringify({
+        referenceCode: 'IPN-ORD-5544',
+        senderInfo: 'guard@instapay',
+      }),
+    });
+    assert.equal(confirmRefRes.status, 200);
+    const confirmedRefOrder = ((await confirmRefRes.json()) as { order: Order }).order;
+    assert.equal(confirmedRefOrder.paymentStatus, 'pending_verification');
+
+    // Webhook rejects bad secret
+    const badHook = await fetch(`${baseUrl}/api/webhooks/instapay`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-instapay-secret': 'wrong-secret',
+      },
+      body: JSON.stringify({ amount: ipnOrder.total, referenceCode: 'IPN-ORD-5544' }),
+    });
+    assert.equal(badHook.status, 401);
+
+    // Webhook with valid secret auto-verifies pending InstaPay order to 'paid'
+    const goodOrderHook = await fetch(`${baseUrl}/api/webhooks/instapay`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-instapay-secret': ipnInfo.secret,
+      },
+      body: JSON.stringify({
+        amount: ipnOrder.total,
+        referenceCode: 'IPN-ORD-5544',
+        senderInfo: 'guard@instapay',
+      }),
+    });
+    assert.equal(goodOrderHook.status, 200);
+    const orderHookJson = (await goodOrderHook.json()) as {
+      ok: boolean;
+      result: InstaPayWebhookResult;
+    };
+    assert.equal(orderHookJson.result.matched, true);
+    assert.equal(orderHookJson.result.matchedType, 'order');
+    assert.equal(orderHookJson.result.targetId, ipnOrder.id);
+
+    const paidOrderCheck = (await (
+      await fetch(`${baseUrl}/api/orders/${ipnOrder.id}`, {
+        headers: { Authorization: `Bearer ${custToken}` },
+      })
+    ).json()) as { order: Order };
+    assert.equal(paidOrderCheck.order.paymentStatus, 'paid');
+
+    // 3. Receipt received BEFORE customer submits top-up -> auto-approves wallet immediately
+    const preReceiptHook = await fetch(`${baseUrl}/api/webhooks/instapay`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-instapay-secret': ipnInfo.secret,
+      },
+      body: JSON.stringify({
+        rawText: 'InstaPay received 200 EGP Ref IPN-TOP-7788 from guard@instapay',
+      }),
+    });
+    assert.equal(preReceiptHook.status, 200);
+    const preReceiptJson = (await preReceiptHook.json()) as {
+      result: InstaPayWebhookResult;
+    };
+    assert.equal(preReceiptJson.result.matched, false);
+    assert.equal(preReceiptJson.result.referenceCode, 'IPN-TOP-7788');
+
+    const autoTopupRes = await fetch(`${baseUrl}/api/wallet/topup-request`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${custToken}`,
+      },
+      body: JSON.stringify({
+        amount: 200,
+        method: 'instapay',
+        referenceCode: 'IPN-TOP-7788',
+        senderInfo: 'guard@instapay',
+      }),
+    });
+    assert.equal(autoTopupRes.status, 201);
+    const autoTopup = ((await autoTopupRes.json()) as { request: WalletTopUpRequest }).request;
+    assert.equal(autoTopup.status, 'approved');
+
+    // 4. Cancelling a paid InstaPay order refunds order.total into Carto Wallet
+    const cancelPaidRes = await fetch(`${baseUrl}/api/orders/${ipnOrder.id}/status`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${freshAdminToken}`,
+      },
+      body: JSON.stringify({ status: 'cancelled' }),
+    });
+    assert.equal(cancelPaidRes.status, 200);
+    const cancelledPaid = ((await cancelPaidRes.json()) as { order: Order }).order;
+    assert.equal(cancelledPaid.paymentStatus, 'refunded');
+
+    const walletAfterRefund = (await (
+      await fetch(`${baseUrl}/api/wallet`, {
+        headers: { Authorization: `Bearer ${custToken}` },
+      })
+    ).json()) as { wallet: WalletSummary };
+    assert.equal(walletAfterRefund.wallet.balance, 200 + ipnOrder.total);
   });
 });

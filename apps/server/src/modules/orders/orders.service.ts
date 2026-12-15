@@ -9,6 +9,7 @@ import {
   type Order,
   type OrderItem,
   type OrderMessage,
+  type OrderPaymentStatus,
   type OrderReview,
   type OrderStatus,
   type OrderTimelineEvent,
@@ -57,6 +58,9 @@ interface OrderJoinedRow {
   delivery_lng: number;
   delivery_details_json?: string | null;
   payment_method: PaymentMethod;
+  payment_status?: OrderPaymentStatus;
+  payment_reference?: string | null;
+  instapay_sender?: string | null;
   tip_amount?: number;
   surge_multiplier?: number;
   zone_id?: string | null;
@@ -169,6 +173,9 @@ function mapOrderRow(row: OrderJoinedRow): Order {
     deliveryLng: row.delivery_lng,
     deliveryDetails,
     paymentMethod: row.payment_method,
+    paymentStatus: row.payment_status ?? 'unpaid',
+    paymentReference: row.payment_reference ?? null,
+    instapaySender: row.instapay_sender ?? null,
     tipAmount: row.tip_amount ?? 0,
     surgeMultiplier: row.surge_multiplier ?? 1,
     zoneId: row.zone_id ?? null,
@@ -297,6 +304,8 @@ export class OrdersService {
       deliveryDetails?: AddressDetails;
       promoCode?: string;
       paymentMethod?: PaymentMethod;
+      paymentReference?: string;
+      instapaySender?: string;
       tipAmount?: number;
       scheduledFor?: string;
       notes?: string;
@@ -385,8 +394,39 @@ export class OrdersService {
 
     const id = `ORD-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
 
+    let paymentStatus: OrderPaymentStatus = 'unpaid';
+    let cleanPaymentRef: string | null = null;
+    const cleanSender = input.instapaySender?.trim() || null;
+
     if (paymentMethod === 'wallet' && this.walletService && total > 0) {
       this.walletService.debitForOrder(customerId, total, id);
+      paymentStatus = 'paid';
+    } else if (paymentMethod === 'instapay') {
+      const refCandidate = input.paymentReference?.trim().toUpperCase();
+      if (refCandidate && refCandidate.length >= 4) {
+        const dupOrder = this.db
+          .prepare("SELECT id FROM orders WHERE payment_reference = ? AND payment_status = 'paid'")
+          .get(refCandidate);
+        if (dupOrder) {
+          throw new Error('This InstaPay reference code has already been used for another order');
+        }
+        cleanPaymentRef = refCandidate;
+        const matchedReceipt = this.db
+          .prepare(
+            "SELECT id FROM instapay_receipts WHERE reference_code = ? AND status = 'unmatched' AND ABS(amount - ?) < 0.01"
+          )
+          .get(refCandidate, total) as { id: string } | undefined;
+        if (matchedReceipt) {
+          paymentStatus = 'paid';
+          this.db
+            .prepare("UPDATE instapay_receipts SET status = 'matched', matched_target = ? WHERE id = ?")
+            .run(id, matchedReceipt.id);
+        } else {
+          paymentStatus = 'pending_verification';
+        }
+      } else {
+        paymentStatus = 'unpaid';
+      }
     }
 
     const candidates = this.geoService.findNearestDrivers(storeLoc, customerLoc, {
@@ -446,10 +486,10 @@ export class OrdersService {
           id, customer_id, store_id, driver_id, status, items_json,
           subtotal, delivery_fee, promo_code, discount_amount, total,
           delivery_address, delivery_lat, delivery_lng, delivery_details_json,
-          payment_method, tip_amount, surge_multiplier, zone_id, scheduled_for,
+          payment_method, payment_status, payment_reference, instapay_sender, tip_amount, surge_multiplier, zone_id, scheduled_for,
           notes, rejected_driver_ids_json, dispatch_score_json,
           timeline_json, ai_assisted, eta_minutes, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?)
       `)
       .run(
         id,
@@ -468,6 +508,9 @@ export class OrdersService {
         input.deliveryLng,
         input.deliveryDetails ? JSON.stringify(input.deliveryDetails) : null,
         paymentMethod,
+        paymentStatus,
+        cleanPaymentRef,
+        cleanSender,
         tipAmount,
         surgeMultiplier,
         detectedZone?.id ?? null,
@@ -767,8 +810,16 @@ export class OrdersService {
           this.geoService.updateDriverDuty(order.driverId, { isAvailable: true });
         }
       }
-      if (order.paymentMethod === 'wallet' && this.walletService && order.total > 0) {
+      if (
+        (order.paymentMethod === 'wallet' ||
+          (order.paymentMethod === 'instapay' && order.paymentStatus === 'paid')) &&
+        this.walletService &&
+        order.total > 0
+      ) {
         this.walletService.refundForOrder(order.customerId, order.total, orderId);
+        this.db
+          .prepare("UPDATE orders SET payment_status = 'refunded', updated_at = ? WHERE id = ?")
+          .run(now, orderId);
       }
     }
 
@@ -1030,6 +1081,222 @@ export class OrdersService {
           .run(nextDrvRating, order.driverId);
       }
     }
+
+    const updated = this.getOrderById(orderId)!;
+    this.events.emit('order:updated', { order: updated });
+    return updated;
+  }
+
+  submitOrderInstaPayReference(
+    orderId: string,
+    customerId: string,
+    referenceCode: string,
+    senderInfo = ''
+  ): Order {
+    const order = this.getOrderById(orderId);
+    if (!order) {
+      throw new Error('Order not found');
+    }
+    if (order.customerId !== customerId) {
+      throw new Error('Access denied to this order');
+    }
+    if (order.paymentMethod !== 'instapay') {
+      throw new Error('Order payment method is not InstaPay');
+    }
+    if (order.paymentStatus === 'paid') {
+      return order;
+    }
+
+    const cleanRef = referenceCode.trim().toUpperCase();
+    if (cleanRef.length < 4) {
+      throw new Error('Valid InstaPay transfer reference code is required');
+    }
+
+    const now = new Date().toISOString();
+    let autoVerified = false;
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const usedElsewhere = this.db
+        .prepare(
+          "SELECT id FROM orders WHERE payment_reference = ? AND id != ? AND payment_status = 'paid'"
+        )
+        .get(cleanRef, orderId);
+      if (usedElsewhere) {
+        throw new Error('This InstaPay reference code has already been used for another order');
+      }
+
+      const receipt = this.db
+        .prepare(
+          "SELECT id FROM instapay_receipts WHERE reference_code = ? AND status = 'unmatched' AND ABS(amount - ?) < 0.01"
+        )
+        .get(cleanRef, order.total) as { id: string } | undefined;
+
+      const nextPaymentStatus: OrderPaymentStatus = receipt
+        ? 'paid'
+        : 'pending_verification';
+      if (receipt) {
+        autoVerified = true;
+        this.db
+          .prepare("UPDATE instapay_receipts SET status = 'matched', matched_target = ? WHERE id = ?")
+          .run(orderId, receipt.id);
+      }
+
+      const nextTimeline = [
+        ...order.timeline,
+        {
+          status: order.status,
+          timestamp: now,
+          noteAr: autoVerified
+            ? `تم التحقق وتأكيد الدفع عبر إنستا باي تلقائياً (مرجع ${cleanRef})`
+            : `تم إرسال مرجع تحويل إنستا باي (${cleanRef}) بانتظار التأكيد`,
+          noteEn: autoVerified
+            ? `InstaPay payment auto-verified (Ref ${cleanRef})`
+            : `InstaPay transfer reference (${cleanRef}) submitted for confirmation`,
+        },
+      ];
+
+      this.db
+        .prepare(`
+          UPDATE orders
+          SET payment_status = ?,
+              payment_reference = ?,
+              instapay_sender = ?,
+              timeline_json = ?,
+              updated_at = ?
+          WHERE id = ?
+        `)
+        .run(
+          nextPaymentStatus,
+          cleanRef,
+          senderInfo.trim() || order.instapaySender || null,
+          JSON.stringify(nextTimeline),
+          now,
+          orderId
+        );
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    this.notificationsService?.notify(customerId, {
+      titleAr: autoVerified
+        ? 'تم تأكيد دفع طلبك عبر إنستا باي ✅'
+        : 'تم استلام مرجع تحويل إنستا باي ⏳',
+      titleEn: autoVerified
+        ? 'InstaPay Payment Confirmed ✅'
+        : 'InstaPay Reference Received ⏳',
+      bodyAr: autoVerified
+        ? `تم تأكيد دفع الطلب ${orderId} بمبلغ ${order.total} ج.م.`
+        : `جاري تأكيد تحويل ${order.total} ج.م للطلب ${orderId} (مرجع ${cleanRef}).`,
+      bodyEn: autoVerified
+        ? `Payment of ${order.total} EGP for order ${orderId} is confirmed.`
+        : `Verifying InstaPay transfer (${cleanRef}) for order ${orderId}.`,
+      kind: 'order',
+      orderId,
+    });
+
+    const updated = this.getOrderById(orderId)!;
+    this.events.emit('order:updated', { order: updated });
+    return updated;
+  }
+
+  updateOrderPaymentStatus(
+    orderId: string,
+    paymentStatus: 'paid' | 'unpaid' | 'refunded',
+    adminNote = ''
+  ): Order {
+    const order = this.getOrderById(orderId);
+    if (!order) {
+      throw new Error('Order not found');
+    }
+
+    const now = new Date().toISOString();
+    const nextTimeline = [
+      ...order.timeline,
+      {
+        status: order.status,
+        timestamp: now,
+        noteAr:
+          paymentStatus === 'paid'
+            ? `تم تأكيد استلام الدفع (${order.paymentMethod}${order.paymentReference ? ` • ${order.paymentReference}` : ''})`
+            : paymentStatus === 'refunded'
+            ? 'تم استرداد المبلغ المدفوع للعميل'
+            : `تعذّر تأكيد التحويل (${adminNote || 'تحقق من المرجع'})`,
+        noteEn:
+          paymentStatus === 'paid'
+            ? `Payment verified (${order.paymentMethod})`
+            : paymentStatus === 'refunded'
+            ? 'Order payment refunded'
+            : `Payment unconfirmed (${adminNote || 'check reference'})`,
+      },
+    ];
+
+    this.db
+      .prepare(`
+        UPDATE orders
+        SET payment_status = ?, timeline_json = ?, updated_at = ?
+        WHERE id = ?
+      `)
+      .run(paymentStatus, JSON.stringify(nextTimeline), now, orderId);
+
+    this.notificationsService?.notify(order.customerId, {
+      titleAr:
+        paymentStatus === 'paid'
+          ? 'تم تأكيد الدفع عبر إنستا باي ✅'
+          : paymentStatus === 'refunded'
+          ? 'تم رد مبلغ الطلب 💸'
+          : 'ملاحظة على دفع الطلب ⚠️',
+      titleEn:
+        paymentStatus === 'paid'
+          ? 'InstaPay Payment Confirmed ✅'
+          : paymentStatus === 'refunded'
+          ? 'Order Refunded 💸'
+          : 'Payment Verification Issue ⚠️',
+      bodyAr:
+        paymentStatus === 'paid'
+          ? `تم اعتماد دفع الطلب ${orderId} بنجاح.`
+          : adminNote || `تحديث حالة الدفع للطلب ${orderId}: ${paymentStatus}`,
+      bodyEn:
+        paymentStatus === 'paid'
+          ? `Payment for order ${orderId} has been confirmed.`
+          : adminNote || `Order ${orderId} payment status: ${paymentStatus}`,
+      kind: 'order',
+      orderId,
+    });
+
+    const updated = this.getOrderById(orderId)!;
+    this.events.emit('order:updated', { order: updated });
+    return updated;
+  }
+
+  notifyInstaPayAutoPaid(orderId: string, referenceCode: string): Order | null {
+    const order = this.getOrderById(orderId);
+    if (!order) return null;
+
+    const now = new Date().toISOString();
+    const nextTimeline = [
+      ...order.timeline,
+      {
+        status: order.status,
+        timestamp: now,
+        noteAr: `تم تأكيد الدفع تلقائياً عبر Webhook إنستا باي (${referenceCode})`,
+        noteEn: `Auto-confirmed via InstaPay webhook (${referenceCode})`,
+      },
+    ];
+    this.db
+      .prepare('UPDATE orders SET timeline_json = ?, updated_at = ? WHERE id = ?')
+      .run(JSON.stringify(nextTimeline), now, orderId);
+
+    this.notificationsService?.notify(order.customerId, {
+      titleAr: 'تم تأكيد دفع إنستا باي تلقائياً ✅',
+      titleEn: 'InstaPay Auto-Confirmed ✅',
+      bodyAr: `تم تأكيد استلام ${order.total} ج.م لطلبك ${orderId} تلقائياً.`,
+      bodyEn: `Received ${order.total} EGP via InstaPay for order ${orderId}.`,
+      kind: 'order',
+      orderId,
+    });
 
     const updated = this.getOrderById(orderId)!;
     this.events.emit('order:updated', { order: updated });

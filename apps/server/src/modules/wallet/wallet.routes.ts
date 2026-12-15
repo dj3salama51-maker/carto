@@ -6,6 +6,7 @@ import {
   type AuthenticatedRequest,
 } from '../../core/auth.js';
 import type { NotificationsService } from '../notifications/notifications.service.js';
+import type { OrdersService } from '../orders/orders.service.js';
 import type { WalletService } from './wallet.service.js';
 
 const adminTopUpSchema = z.object({
@@ -32,9 +33,20 @@ const processTopUpSchema = z.object({
 
 const paymentConfigSchema = z.object({
   instapayHandle: z.string().max(120).optional(),
+  instapayLink: z.string().max(240).optional(),
+  instapayReceiverName: z.string().max(120).optional(),
+  regenerateWebhookSecret: z.boolean().optional(),
   vodafoneCashNumber: z.string().max(40).optional(),
   bankAccountInfo: z.string().max(240).optional(),
   minTopUpEgp: z.number().min(5).max(1000).optional(),
+});
+
+const instapayWebhookSchema = z.object({
+  secret: z.string().min(4).optional(),
+  amount: z.number().positive().max(100000).optional(),
+  referenceCode: z.string().max(80).optional(),
+  senderInfo: z.string().max(120).optional(),
+  rawText: z.string().max(1000).optional(),
 });
 
 const payoutRequestSchema = z.object({
@@ -50,7 +62,8 @@ const updatePayoutSchema = z.object({
 export function createWalletRouter(
   walletService: WalletService,
   notificationsService: NotificationsService,
-  allowDemoTopUp = false
+  allowDemoTopUp = false,
+  ordersService?: OrdersService
 ): Router {
   const router = Router();
 
@@ -146,6 +159,41 @@ export function createWalletRouter(
     }
   });
 
+  // InstaPay Automated Notification / SMS Forwarder Webhook
+  router.post('/webhooks/instapay', (req, res) => {
+    const parsed = instapayWebhookSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid InstaPay webhook payload' });
+      return;
+    }
+
+    const secret = String(
+      req.headers['x-instapay-secret'] ??
+        req.headers['x-carto-secret'] ??
+        parsed.data.secret ??
+        ''
+    );
+
+    try {
+      const result = walletService.processInstaPayWebhook({
+        secret,
+        amount: parsed.data.amount,
+        referenceCode: parsed.data.referenceCode,
+        senderInfo: parsed.data.senderInfo,
+        rawText: parsed.data.rawText,
+      });
+
+      if (result.matched && result.matchedType === 'order' && result.targetId) {
+        ordersService?.notifyInstaPayAutoPaid(result.targetId, result.referenceCode);
+      }
+
+      res.json({ ok: true, result });
+    } catch (err) {
+      const msg = (err as Error).message;
+      res.status(msg.includes('secret') ? 401 : 400).json({ error: msg });
+    }
+  });
+
   // Payment Gateway Webhook (Paymob / Stripe)
   router.post('/webhooks/payment/:provider', (req, res) => {
     const provider = String(req.params.provider).toLowerCase();
@@ -234,6 +282,25 @@ export function createWalletRouter(
     }
   );
 
+  router.get(
+    '/admin/instapay-webhook-info',
+    requireAuth,
+    requireRole('admin'),
+    (req, res) => {
+      const secret = walletService.getInstaPayWebhookSecret(true);
+      const host = req.get('host');
+      const proto = req.protocol;
+      const webhookUrl = host
+        ? `${proto}://${host}/api/webhooks/instapay`
+        : '/api/webhooks/instapay';
+      res.json({
+        webhookUrl,
+        secret,
+        receipts: walletService.listInstaPayReceipts(30),
+      });
+    }
+  );
+
   router.put(
     '/admin/payment-config',
     requireAuth,
@@ -244,8 +311,11 @@ export function createWalletRouter(
         res.status(400).json({ error: 'Invalid payment configuration' });
         return;
       }
+      if (parsed.data.regenerateWebhookSecret) {
+        walletService.regenerateInstaPayWebhookSecret();
+      }
       const cfg = walletService.updatePaymentConfig(parsed.data);
-      res.json({ config: cfg });
+      res.json({ config: cfg, secret: walletService.getInstaPayWebhookSecret(true) });
     }
   );
 

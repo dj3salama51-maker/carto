@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import type {
   DriverPayout,
+  InstaPayReceipt,
+  InstaPayWebhookResult,
   PaymentReceivingConfig,
   WalletSummary,
   WalletTopUpRequest,
@@ -55,6 +57,55 @@ interface TopUpRequestRow {
   admin_note: string;
   created_at: string;
   processed_at: string | null;
+}
+
+interface InstaPayReceiptRow {
+  id: string;
+  amount: number;
+  reference_code: string;
+  sender_info: string;
+  raw_text: string;
+  status: 'unmatched' | 'matched';
+  matched_target: string | null;
+  created_at: string;
+}
+
+function parseInstaPayText(rawText: string): {
+  amount?: number;
+  referenceCode?: string;
+  senderInfo?: string;
+} {
+  const text = rawText.trim();
+  if (!text) return {};
+
+  // Match Egyptian currency formats e.g. "250 EGP", "250.50 ج.م", "مبلغ 350 جنيه", "LE 150"
+  let amount: number | undefined;
+  const amtMatch =
+    text.match(/(?:مبلغ|قيمة|amount|egp|le)?\s*([0-9]+(?:[.,][0-9]{1,2})?)\s*(?:egp|le|جنيه|ج\.م)/i) ??
+    text.match(/(?:egp|le)\s*([0-9]+(?:[.,][0-9]{1,2})?)/i);
+  if (amtMatch) {
+    const parsed = Number(amtMatch[1].replace(',', '.'));
+    if (Number.isFinite(parsed) && parsed > 0) amount = parsed;
+  }
+
+  // Prefer standalone Carto reference IDs (ORD-XXXX / TOP-XXXX) or explicit Ref / رقم مرجعي
+  const orderOrTopMatch = text.match(/(?<![A-Z0-9-])((?:ORD|TOP)-[A-Z0-9]{4,16})\b/i);
+  const explicitRefMatch = text.match(
+    /(?:ref(?:erence)?(?:\s*(?:no|code|#))?|مرجع(?:\s*العملية)?|رقم\s*العملية)\s*[:#-]?\s*([A-Z0-9-]{4,40})/i
+  );
+  const referenceCode =
+    orderOrTopMatch?.[1]?.toUpperCase() ??
+    explicitRefMatch?.[1]?.toUpperCase();
+
+  const senderMatch = text.match(
+    /(?:from|من)\s+([^\s,\n]+@instapay|01[0125][0-9]{8})/i
+  );
+
+  return {
+    amount,
+    referenceCode,
+    senderInfo: senderMatch?.[1],
+  };
 }
 
 function mapTx(r: WalletTxRow): WalletTransaction {
@@ -361,8 +412,12 @@ export class WalletService {
       .all() as unknown as Array<{ key: string; value: string }>;
     const map = new Map(rows.map((r) => [r.key, r.value]));
     const minTopUp = Number(map.get('min_topup_egp') ?? '20');
+    const webhookSecret = map.get('instapay_webhook_secret') || config.instapayWebhookSecret;
     return {
       instapayHandle: map.get('instapay_handle') ?? '',
+      instapayLink: map.get('instapay_link') ?? '',
+      instapayReceiverName: map.get('instapay_receiver_name') ?? '',
+      instapayWebhookConfigured: Boolean(webhookSecret),
       vodafoneCashNumber: map.get('vodafone_cash_number') ?? '',
       bankAccountInfo: map.get('bank_account_info') ?? '',
       paymobEnabled: Boolean(config.paymobApiKey && config.paymobIntegrationId),
@@ -371,8 +426,38 @@ export class WalletService {
     };
   }
 
+  getInstaPayWebhookSecret(autoCreate = true): string {
+    const row = this.db
+      .prepare("SELECT value FROM system_settings WHERE key = 'instapay_webhook_secret'")
+      .get() as { value: string } | undefined;
+    if (row?.value) return row.value;
+    if (config.instapayWebhookSecret) return config.instapayWebhookSecret;
+    if (!autoCreate) return '';
+    const generated = `ipn_${crypto.randomBytes(16).toString('hex')}`;
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        "INSERT INTO system_settings (key, value, updated_at) VALUES ('instapay_webhook_secret', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at"
+      )
+      .run(generated, now);
+    return generated;
+  }
+
+  regenerateInstaPayWebhookSecret(): string {
+    const generated = `ipn_${crypto.randomBytes(16).toString('hex')}`;
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        "INSERT INTO system_settings (key, value, updated_at) VALUES ('instapay_webhook_secret', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at"
+      )
+      .run(generated, now);
+    return generated;
+  }
+
   updatePaymentConfig(patch: {
     instapayHandle?: string;
+    instapayLink?: string;
+    instapayReceiverName?: string;
     vodafoneCashNumber?: string;
     bankAccountInfo?: string;
     minTopUpEgp?: number;
@@ -384,6 +469,12 @@ export class WalletService {
     `);
     if (patch.instapayHandle !== undefined) {
       upsert.run('instapay_handle', patch.instapayHandle.trim(), now);
+    }
+    if (patch.instapayLink !== undefined) {
+      upsert.run('instapay_link', patch.instapayLink.trim(), now);
+    }
+    if (patch.instapayReceiverName !== undefined) {
+      upsert.run('instapay_receiver_name', patch.instapayReceiverName.trim(), now);
     }
     if (patch.vodafoneCashNumber !== undefined) {
       upsert.run('vodafone_cash_number', patch.vodafoneCashNumber.trim(), now);
@@ -426,22 +517,90 @@ export class WalletService {
     }
 
     const id = `TOP-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+    const roundedAmt = Math.round(input.amount * 100) / 100;
     const now = new Date().toISOString();
-    this.db
-      .prepare(`
-        INSERT INTO wallet_topup_requests (
-          id, user_id, amount, method, reference_code, sender_info, status, admin_note, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, 'pending', '', ?)
-      `)
-      .run(
-        id,
-        userId,
-        Math.round(input.amount * 100) / 100,
-        input.method,
-        cleanRef,
-        (input.senderInfo ?? '').trim(),
-        now
-      );
+    let autoMatched = false;
+
+    this.ensureWallet(userId);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const receipt =
+        input.method === 'instapay'
+          ? (this.db
+              .prepare(
+                "SELECT * FROM instapay_receipts WHERE reference_code = ? AND status = 'unmatched' AND ABS(amount - ?) < 0.01"
+              )
+              .get(cleanRef, roundedAmt) as InstaPayReceiptRow | undefined)
+          : undefined;
+
+      if (receipt) {
+        autoMatched = true;
+        this.db
+          .prepare(
+            "UPDATE instapay_receipts SET status = 'matched', matched_target = ? WHERE id = ?"
+          )
+          .run(id, receipt.id);
+
+        this.db
+          .prepare(`
+            INSERT INTO wallet_topup_requests (
+              id, user_id, amount, method, reference_code, sender_info, status, admin_note, created_at, processed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 'approved', 'Auto-matched InstaPay webhook receipt', ?, ?)
+          `)
+          .run(
+            id,
+            userId,
+            roundedAmt,
+            input.method,
+            cleanRef,
+            (input.senderInfo ?? '').trim(),
+            now,
+            now
+          );
+
+        this.db
+          .prepare(`
+            UPDATE wallets
+            SET balance = balance + ?, lifetime_earned = lifetime_earned + ?, updated_at = ?
+            WHERE user_id = ?
+          `)
+          .run(roundedAmt, roundedAmt, now, userId);
+
+        this.recordTx({
+          userId,
+          type: 'topup',
+          amount: roundedAmt,
+          pointsDelta: 0,
+          descriptionAr: `شحن فوري مؤكد عبر إنستا باي (مرجع ${cleanRef})`,
+          descriptionEn: `Auto-verified InstaPay top-up (Ref ${cleanRef})`,
+        });
+      } else {
+        this.db
+          .prepare(`
+            INSERT INTO wallet_topup_requests (
+              id, user_id, amount, method, reference_code, sender_info, status, admin_note, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 'pending', '', ?)
+          `)
+          .run(
+            id,
+            userId,
+            roundedAmt,
+            input.method,
+            cleanRef,
+            (input.senderInfo ?? '').trim(),
+            now
+          );
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    if (autoMatched) {
+      const wallet = this.getWallet(userId);
+      this.events.emit('wallet:updated', { wallet });
+    }
 
     const row = this.db
       .prepare(`
@@ -454,6 +613,235 @@ export class WalletService {
     const reqObj = mapTopUp(row);
     this.events.emit('topup:updated', { topup: reqObj });
     return reqObj;
+  }
+
+  listInstaPayReceipts(limit = 40): InstaPayReceipt[] {
+    const rows = this.db
+      .prepare('SELECT * FROM instapay_receipts ORDER BY created_at DESC LIMIT ?')
+      .all(limit) as unknown as InstaPayReceiptRow[];
+    return rows.map((r) => ({
+      id: r.id,
+      amount: r.amount,
+      referenceCode: r.reference_code,
+      senderInfo: r.sender_info,
+      status: r.status,
+      matchedTarget: r.matched_target,
+      createdAt: r.created_at,
+    }));
+  }
+
+  processInstaPayWebhook(input: {
+    secret: string;
+    amount?: number;
+    referenceCode?: string;
+    senderInfo?: string;
+    rawText?: string;
+  }): InstaPayWebhookResult {
+    const expectedSecret = this.getInstaPayWebhookSecret(false);
+    if (!expectedSecret || !input.secret || input.secret !== expectedSecret) {
+      throw new Error('Invalid InstaPay webhook secret');
+    }
+
+    const parsedFromText = input.rawText ? parseInstaPayText(input.rawText) : {};
+    const amount = Number(input.amount ?? parsedFromText.amount ?? 0);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new Error('Valid transfer amount could not be determined');
+    }
+    const roundedAmt = Math.round(amount * 100) / 100;
+    const referenceCode = (
+      input.referenceCode?.trim() ||
+      parsedFromText.referenceCode ||
+      `IPN-${Date.now().toString(36).toUpperCase()}`
+    ).toUpperCase();
+    const senderInfo = (input.senderInfo ?? parsedFromText.senderInfo ?? '').trim();
+    const rawText = (input.rawText ?? '').trim();
+
+    const existingReceipt = this.db
+      .prepare('SELECT * FROM instapay_receipts WHERE reference_code = ?')
+      .get(referenceCode) as InstaPayReceiptRow | undefined;
+    if (existingReceipt) {
+      return {
+        matched: existingReceipt.status === 'matched',
+        matchedType: existingReceipt.matched_target?.startsWith('ORD-')
+          ? 'order'
+          : existingReceipt.matched_target?.startsWith('TOP-')
+          ? 'topup'
+          : 'receipt_stored',
+        targetId: existingReceipt.matched_target ?? undefined,
+        receiptId: existingReceipt.id,
+        amount: existingReceipt.amount,
+        referenceCode: existingReceipt.reference_code,
+      };
+    }
+
+    const receiptId = `IPNR-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+    const now = new Date().toISOString();
+    let matchedTopupId: string | null = null;
+    let matchedTopupUserId: string | null = null;
+    let matchedOrderId: string | null = null;
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      // 1. Try matching a pending InstaPay Wallet Top-Up by reference code or unique exact amount
+      let pendingTopup = this.db
+        .prepare(
+          "SELECT * FROM wallet_topup_requests WHERE status = 'pending' AND reference_code = ? AND ABS(amount - ?) < 0.01"
+        )
+        .get(referenceCode, roundedAmt) as TopUpRequestRow | undefined;
+
+      if (!pendingTopup) {
+        const recentByAmt = this.db
+          .prepare(
+            "SELECT * FROM wallet_topup_requests WHERE status = 'pending' AND method = 'instapay' AND ABS(amount - ?) < 0.01 ORDER BY created_at DESC LIMIT 2"
+          )
+          .all(roundedAmt) as unknown as TopUpRequestRow[];
+        if (recentByAmt.length === 1) {
+          pendingTopup = recentByAmt[0];
+        }
+      }
+
+      if (pendingTopup) {
+        matchedTopupId = pendingTopup.id;
+        matchedTopupUserId = pendingTopup.user_id;
+        this.ensureWallet(pendingTopup.user_id);
+
+        this.db
+          .prepare(`
+            UPDATE wallet_topup_requests
+            SET status = 'approved', admin_note = 'Auto-verified via InstaPay webhook', processed_at = ?
+            WHERE id = ? AND status = 'pending'
+          `)
+          .run(now, pendingTopup.id);
+
+        this.db
+          .prepare(`
+            UPDATE wallets
+            SET balance = balance + ?, lifetime_earned = lifetime_earned + ?, updated_at = ?
+            WHERE user_id = ?
+          `)
+          .run(pendingTopup.amount, pendingTopup.amount, now, pendingTopup.user_id);
+
+        this.recordTx({
+          userId: pendingTopup.user_id,
+          type: 'topup',
+          amount: pendingTopup.amount,
+          pointsDelta: 0,
+          descriptionAr: `شحن فوري تلقائي عبر إنستا باي (مرجع ${pendingTopup.reference_code})`,
+          descriptionEn: `Auto-verified InstaPay top-up (Ref ${pendingTopup.reference_code})`,
+        });
+
+        this.db
+          .prepare(`
+            INSERT INTO instapay_receipts (id, amount, reference_code, sender_info, raw_text, status, matched_target, created_at)
+            VALUES (?, ?, ?, ?, ?, 'matched', ?, ?)
+          `)
+          .run(receiptId, roundedAmt, referenceCode, senderInfo, rawText, pendingTopup.id, now);
+      } else {
+        // 2. Try matching an unpaid / pending_verification InstaPay order by ORD ID, payment_reference, or unique exact total
+        let pendingOrder = this.db
+          .prepare(`
+            SELECT id FROM orders
+            WHERE payment_method = 'instapay'
+              AND payment_status IN ('unpaid', 'pending_verification')
+              AND (id = ? OR payment_reference = ?)
+              AND ABS(total - ?) < 0.01
+            LIMIT 1
+          `)
+          .get(referenceCode, referenceCode, roundedAmt) as { id: string } | undefined;
+
+        if (!pendingOrder) {
+          const orderCandidates = this.db
+            .prepare(`
+              SELECT id FROM orders
+              WHERE payment_method = 'instapay'
+                AND payment_status = 'pending_verification'
+                AND status != 'cancelled'
+                AND ABS(total - ?) < 0.01
+              ORDER BY created_at DESC
+              LIMIT 2
+            `)
+            .all(roundedAmt) as unknown as Array<{ id: string }>;
+          if (orderCandidates.length === 1) {
+            pendingOrder = orderCandidates[0];
+          }
+        }
+
+        if (pendingOrder) {
+          matchedOrderId = pendingOrder.id;
+          this.db
+            .prepare(`
+              UPDATE orders
+              SET payment_status = 'paid',
+                  payment_reference = COALESCE(NULLIF(payment_reference, ''), ?),
+                  instapay_sender = COALESCE(NULLIF(instapay_sender, ''), ?),
+                  updated_at = ?
+              WHERE id = ?
+            `)
+            .run(referenceCode, senderInfo, now, pendingOrder.id);
+
+          this.db
+            .prepare(`
+              INSERT INTO instapay_receipts (id, amount, reference_code, sender_info, raw_text, status, matched_target, created_at)
+              VALUES (?, ?, ?, ?, ?, 'matched', ?, ?)
+            `)
+            .run(receiptId, roundedAmt, referenceCode, senderInfo, rawText, pendingOrder.id, now);
+        } else {
+          // 3. Store unmatched receipt so user's subsequent submission with the reference code auto-approves immediately
+          this.db
+            .prepare(`
+              INSERT INTO instapay_receipts (id, amount, reference_code, sender_info, raw_text, status, matched_target, created_at)
+              VALUES (?, ?, ?, ?, ?, 'unmatched', NULL, ?)
+            `)
+            .run(receiptId, roundedAmt, referenceCode, senderInfo, rawText, now);
+        }
+      }
+
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    if (matchedTopupId && matchedTopupUserId) {
+      const wallet = this.getWallet(matchedTopupUserId);
+      this.events.emit('wallet:updated', { wallet });
+      const updatedRow = this.db
+        .prepare(`
+          SELECT r.*, u.name AS user_name, u.phone AS user_phone
+          FROM wallet_topup_requests r
+          JOIN users u ON r.user_id = u.id
+          WHERE r.id = ?
+        `)
+        .get(matchedTopupId) as unknown as TopUpRequestRow;
+      this.events.emit('topup:updated', { topup: mapTopUp(updatedRow) });
+      return {
+        matched: true,
+        matchedType: 'topup',
+        targetId: matchedTopupId,
+        receiptId,
+        amount: roundedAmt,
+        referenceCode,
+      };
+    }
+
+    if (matchedOrderId) {
+      return {
+        matched: true,
+        matchedType: 'order',
+        targetId: matchedOrderId,
+        receiptId,
+        amount: roundedAmt,
+        referenceCode,
+      };
+    }
+
+    return {
+      matched: false,
+      matchedType: 'receipt_stored',
+      receiptId,
+      amount: roundedAmt,
+      referenceCode,
+    };
   }
 
   listTopUpRequestsForUser(userId: string): WalletTopUpRequest[] {

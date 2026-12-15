@@ -50,6 +50,7 @@ import {
   type DriverProfile,
   type ExecutiveAnalytics,
   type GeocodeResult,
+  type InstaPayReceipt,
   type LanguageCode,
   type Order,
   type OrderMessage,
@@ -139,10 +140,17 @@ export default function App() {
   const [topupRequests, setTopupRequests] = useState<WalletTopUpRequest[]>([]);
   const [paymentConfigForm, setPaymentConfigForm] = useState({
     instapayHandle: '',
+    instapayLink: '',
+    instapayReceiverName: '',
     vodafoneCashNumber: '',
     bankAccountInfo: '',
     minTopUpEgp: 20,
   });
+  const [instapayWebhook, setInstapayWebhook] = useState<{
+    webhookUrl: string;
+    secret: string;
+    receipts: InstaPayReceipt[];
+  }>({ webhookUrl: '', secret: '', receipts: [] });
   const [merchantForm, setMerchantForm] = useState({
     name: '',
     email: '',
@@ -278,6 +286,7 @@ export default function App() {
         aiKeysRes,
         topupsRes,
         payConfigRes,
+        ipnInfoRes,
       ] = await Promise.all([
         apiRequest<{ user: UserProfile }>('/api/auth/me', {}, token),
         apiRequest<{ metrics: SystemMetrics }>('/api/admin/metrics', {}, token),
@@ -310,6 +319,15 @@ export default function App() {
           {},
           token
         ).catch(() => ({ config: null })),
+        apiRequest<{
+          webhookUrl: string;
+          secret: string;
+          receipts: InstaPayReceipt[];
+        }>('/api/admin/instapay-webhook-info', {}, token).catch(() => ({
+          webhookUrl: '',
+          secret: '',
+          receipts: [],
+        })),
       ]);
       setAdminUser(meRes.user);
       setMetrics(metricsRes.metrics);
@@ -323,9 +341,12 @@ export default function App() {
       setPayouts(payoutsRes.payouts);
       setAiKeys(aiKeysRes.keys);
       setTopupRequests(topupsRes.requests);
+      setInstapayWebhook(ipnInfoRes);
       if (payConfigRes.config) {
         setPaymentConfigForm({
           instapayHandle: payConfigRes.config.instapayHandle,
+          instapayLink: payConfigRes.config.instapayLink ?? '',
+          instapayReceiverName: payConfigRes.config.instapayReceiverName ?? '',
           vodafoneCashNumber: payConfigRes.config.vodafoneCashNumber,
           bankAccountInfo: payConfigRes.config.bankAccountInfo,
           minTopUpEgp: payConfigRes.config.minTopUpEgp,
@@ -1149,15 +1170,63 @@ export default function App() {
     e.preventDefault();
     if (!token) return;
     try {
-      await apiRequest(
+      const res = await apiRequest<{ config: PaymentReceivingConfig; secret?: string }>(
         '/api/admin/payment-config',
         { method: 'PUT', body: JSON.stringify(paymentConfigForm) },
         token
       );
+      if (res.secret) {
+        setInstapayWebhook((prev) => ({ ...prev, secret: res.secret! }));
+      }
       showToast(
         lang === 'ar'
-          ? 'تم حفظ بيانات حسابات استلام التحويلات'
-          : 'Payment receiving settings saved'
+          ? 'تم حفظ بيانات إنستا باي وحسابات الاستلام'
+          : 'InstaPay & payment receiving settings saved'
+      );
+    } catch (err) {
+      showToast((err as Error).message);
+    }
+  };
+
+  const handleRegenerateWebhookSecret = async () => {
+    if (!token) return;
+    try {
+      const res = await apiRequest<{ secret: string }>(
+        '/api/admin/payment-config',
+        { method: 'PUT', body: JSON.stringify({ regenerateWebhookSecret: true }) },
+        token
+      );
+      if (res.secret) {
+        setInstapayWebhook((prev) => ({ ...prev, secret: res.secret }));
+      }
+      showToast(
+        lang === 'ar' ? 'تم توليد مفتاح Webhook جديد' : 'Webhook secret rotated'
+      );
+    } catch (err) {
+      showToast((err as Error).message);
+    }
+  };
+
+  const handleOrderPaymentDecision = async (
+    orderId: string,
+    paymentStatus: 'paid' | 'unpaid'
+  ) => {
+    if (!token) return;
+    try {
+      const res = await apiRequest<{ order: Order }>(
+        `/api/admin/orders/${orderId}/payment-status`,
+        { method: 'PATCH', body: JSON.stringify({ paymentStatus }) },
+        token
+      );
+      setOrders((prev) => prev.map((o) => (o.id === orderId ? res.order : o)));
+      showToast(
+        paymentStatus === 'paid'
+          ? lang === 'ar'
+            ? '✅ تم تأكيد دفع الطلب عبر إنستا باي'
+            : '✅ Order InstaPay payment confirmed'
+          : lang === 'ar'
+          ? 'تم إرجاع حالة الدفع إلى غير مدفوع'
+          : 'Order payment marked unpaid'
       );
     } catch (err) {
       showToast((err as Error).message);
@@ -1658,7 +1727,7 @@ export default function App() {
                     <th className="py-2.5 px-2 text-start">{lang === 'ar' ? 'المتجر' : 'Store'}</th>
                     <th className="py-2.5 px-2 text-start">{lang === 'ar' ? 'العميل' : 'Customer'}</th>
                     <th className="py-2.5 px-2 text-start">{lang === 'ar' ? 'الدليفري' : 'Driver'}</th>
-                    <th className="py-2.5 px-2 text-start">{lang === 'ar' ? 'الإجمالي' : 'Total'}</th>
+                    <th className="py-2.5 px-2 text-start">{lang === 'ar' ? 'الإجمالي والدفع' : 'Total & Pay'}</th>
                     <th className="py-2.5 px-2 text-start">{lang === 'ar' ? 'الحالة' : 'Status'}</th>
                     <th className="py-2.5 px-2 text-start">{lang === 'ar' ? 'إجراء' : 'Actions'}</th>
                   </tr>
@@ -1672,8 +1741,35 @@ export default function App() {
                       </td>
                       <td className="py-3 px-2">{o.customerName}</td>
                       <td className="py-3 px-2 font-semibold">{o.driverName ?? '-'}</td>
-                      <td className="py-3 px-2 font-bold">
-                        {o.total} {lang === 'ar' ? 'ج.م' : 'EGP'}
+                      <td className="py-3 px-2">
+                        <div className="font-bold">
+                          {o.total} {lang === 'ar' ? 'ج.م' : 'EGP'}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1 mt-0.5 text-[10px]">
+                          <span className="uppercase font-extrabold text-slate-500">
+                            {o.paymentMethod}
+                          </span>
+                          {o.paymentMethod === 'instapay' && (
+                            <span
+                              className={`px-1.5 py-0.5 rounded-full font-bold ${
+                                o.paymentStatus === 'paid'
+                                  ? 'bg-emerald-100 text-emerald-700'
+                                  : o.paymentStatus === 'pending_verification'
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : o.paymentStatus === 'refunded'
+                                  ? 'bg-sky-100 text-sky-700'
+                                  : 'bg-rose-100 text-rose-700'
+                              }`}
+                            >
+                              {o.paymentStatus}
+                            </span>
+                          )}
+                          {o.paymentReference && (
+                            <span className="font-mono text-purple-700 font-bold">
+                              ({o.paymentReference})
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="py-3 px-2">
                         <span className="px-2 py-1 rounded-lg bg-slate-100 font-bold">
@@ -1682,7 +1778,18 @@ export default function App() {
                             : ORDER_STATUS_LABELS[o.status].en}
                         </span>
                       </td>
-                      <td className="py-3 px-2 flex items-center gap-2">
+                      <td className="py-3 px-2 flex flex-wrap items-center gap-1.5">
+                        {o.paymentMethod === 'instapay' &&
+                          o.paymentStatus !== 'paid' &&
+                          o.status !== 'cancelled' && (
+                            <button
+                              type="button"
+                              onClick={() => handleOrderPaymentDecision(o.id, 'paid')}
+                              className="px-2.5 py-1 rounded-lg bg-purple-700 hover:bg-purple-800 text-white font-bold"
+                            >
+                              {lang === 'ar' ? 'تأكيد InstaPay' : 'Confirm Paid'}
+                            </button>
+                          )}
                         <button
                           onClick={() => inspectOrder(o)}
                           className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 font-bold flex items-center gap-1"
@@ -2758,12 +2865,34 @@ export default function App() {
                 </p>
                 <form onSubmit={handleSavePaymentConfig} className="space-y-2.5 text-xs">
                   <input
-                    placeholder={lang === 'ar' ? 'عنوان InstaPay (مثال: carto@instapay)' : 'InstaPay Handle'}
+                    placeholder={lang === 'ar' ? 'عنوان InstaPay (مثال: carto@instapay)' : 'InstaPay Handle (IPA)'}
                     value={paymentConfigForm.instapayHandle}
                     onChange={(e) =>
                       setPaymentConfigForm({
                         ...paymentConfigForm,
                         instapayHandle: e.target.value,
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                  />
+                  <input
+                    placeholder={lang === 'ar' ? 'رابط دفع InstaPay المباشر (https://ipn.eg/...)' : 'InstaPay Link (https://ipn.eg/...)'}
+                    value={paymentConfigForm.instapayLink}
+                    onChange={(e) =>
+                      setPaymentConfigForm({
+                        ...paymentConfigForm,
+                        instapayLink: e.target.value,
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono"
+                  />
+                  <input
+                    placeholder={lang === 'ar' ? 'اسم المستلم الظاهر للعميل على إنستا باي' : 'InstaPay Receiver Display Name'}
+                    value={paymentConfigForm.instapayReceiverName}
+                    onChange={(e) =>
+                      setPaymentConfigForm({
+                        ...paymentConfigForm,
+                        instapayReceiverName: e.target.value,
                       })
                     }
                     className="w-full px-3 py-2 rounded-xl border border-slate-200"
@@ -2898,6 +3027,60 @@ export default function App() {
                     </table>
                   </div>
                 )}
+              </div>
+            </div>
+
+            {/* 2B. Automated InstaPay Notification Webhook & Incoming Receipts */}
+            <div className="bg-white rounded-3xl border border-slate-200 p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-extrabold text-sm text-slate-900">
+                    {lang === 'ar'
+                      ? 'Webhook التأكيد التلقائي لتحويلات InstaPay (اختياري)'
+                      : 'InstaPay Auto-Verification Webhook (Optional)'}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    {lang === 'ar'
+                      ? 'اربط أي تطبيق توجيه إشعارات/SMS من هاتف الاستلام (مثل MacroDroid / SMS Forwarder) ليؤكد الطلبات وشحن المحفظة تلقائياً.'
+                      : 'Point your receiver phone notification/SMS forwarder to this endpoint for instant hands-free confirmation.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleRegenerateWebhookSecret}
+                  className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold"
+                >
+                  {lang === 'ar' ? 'تجديد المفتاح السري' : 'Rotate Secret'}
+                </button>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                <div className="bg-slate-900 text-emerald-300 rounded-2xl p-3 font-mono space-y-1.5 overflow-x-auto">
+                  <div className="text-[10px] text-slate-400">POST Endpoint:</div>
+                  <div className="select-all">{instapayWebhook.webhookUrl || '/api/webhooks/instapay'}</div>
+                  <div className="text-[10px] text-slate-400 pt-1">Header x-instapay-secret:</div>
+                  <div className="text-amber-300 select-all">{instapayWebhook.secret || 'loading...'}</div>
+                </div>
+                <div className="bg-slate-50 rounded-2xl p-3 border border-slate-200 space-y-1.5">
+                  <div className="font-extrabold text-slate-700">
+                    {lang === 'ar' ? 'آخر إشعارات إنستا باي الواردة:' : 'Recent Incoming InstaPay Receipts:'}
+                  </div>
+                  {instapayWebhook.receipts.length === 0 ? (
+                    <div className="text-slate-400 text-[11px]">
+                      {lang === 'ar' ? 'لا توجد إشعارات Webhook مسجلة بعد.' : 'No automated receipts received yet.'}
+                    </div>
+                  ) : (
+                    <div className="space-y-1 max-h-24 overflow-y-auto">
+                      {instapayWebhook.receipts.slice(0, 6).map((r) => (
+                        <div key={r.id} className="flex items-center justify-between text-[11px] bg-white px-2.5 py-1 rounded-lg border border-slate-200">
+                          <span className="font-mono font-bold">{r.referenceCode} • {r.amount} EGP</span>
+                          <span className={`font-bold ${r.status === 'matched' ? 'text-emerald-700' : 'text-amber-700'}`}>
+                            {r.matchedTarget ? `${r.status} (${r.matchedTarget})` : r.status}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
 

@@ -74,6 +74,7 @@ import {
 } from './components/AddressPickerModal';
 import { CartoMap, type MapMarker } from './components/CartoMap';
 import { FloatingAIRobot } from './components/FloatingAIRobot';
+import { InstaPayPayCard } from './components/InstaPayPayCard';
 import { OrderChatDrawer } from './components/OrderChatDrawer';
 import { getText } from './i18n';
 
@@ -235,6 +236,11 @@ export default function App() {
   const [cartStore, setCartStore] = useState<Store | null>(null);
   const [cartItems, setCartItems] = useState<CartEntry[]>([]);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
+  const [checkoutInstaPayRef, setCheckoutInstaPayRef] = useState('');
+  const [checkoutInstaPaySender, setCheckoutInstaPaySender] = useState('');
+  const [orderInstaPayRef, setOrderInstaPayRef] = useState('');
+  const [orderInstaPaySender, setOrderInstaPaySender] = useState('');
+  const [submittingInstaPay, setSubmittingInstaPay] = useState(false);
   const [tipAmount, setTipAmount] = useState<number>(0);
   const [scheduleMode, setScheduleMode] = useState<'now' | 'later'>('now');
   const [scheduledFor, setScheduledFor] = useState<string>('');
@@ -1012,6 +1018,14 @@ export default function App() {
             },
             promoCode: appliedPromo?.code,
             paymentMethod,
+            paymentReference:
+              paymentMethod === 'instapay' && checkoutInstaPayRef.trim()
+                ? checkoutInstaPayRef.trim()
+                : undefined,
+            instapaySender:
+              paymentMethod === 'instapay' && checkoutInstaPaySender.trim()
+                ? checkoutInstaPaySender.trim()
+                : undefined,
             tipAmount,
             scheduledFor:
               scheduleMode === 'later' && scheduledFor ? scheduledFor : undefined,
@@ -1029,6 +1043,8 @@ export default function App() {
       setAppliedPromo(null);
       setPromoInput('');
       setTipAmount(0);
+      setCheckoutInstaPayRef('');
+      setCheckoutInstaPaySender('');
       setScheduleMode('now');
       setScheduledFor('');
       setOrderNotes('');
@@ -1047,6 +1063,47 @@ export default function App() {
       showToast((err as Error).message);
     } finally {
       setPlacingOrder(false);
+    }
+  };
+
+  const handleSubmitOrderInstaPayRef = async (orderId: string) => {
+    if (!token || !orderInstaPayRef.trim()) {
+      showToast(
+        lang === 'ar'
+          ? 'أدخل رقم مرجع تحويل إنستا باي'
+          : 'Enter InstaPay transfer reference code'
+      );
+      return;
+    }
+    setSubmittingInstaPay(true);
+    try {
+      const res = await apiRequest<{ order: Order }>(
+        `/api/orders/${orderId}/instapay-confirm`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            referenceCode: orderInstaPayRef.trim(),
+            senderInfo: orderInstaPaySender.trim(),
+          }),
+        },
+        token
+      );
+      setOrders((prev) => prev.map((o) => (o.id === orderId ? res.order : o)));
+      setOrderInstaPayRef('');
+      setOrderInstaPaySender('');
+      showToast(
+        res.order.paymentStatus === 'paid'
+          ? lang === 'ar'
+            ? '✅ تم تأكيد الدفع عبر إنستا باي تلقائياً!'
+            : '✅ InstaPay payment confirmed automatically!'
+          : lang === 'ar'
+          ? 'تم إرسال مرجع التحويل للمراجعة ⏳'
+          : 'InstaPay reference submitted for confirmation ⏳'
+      );
+    } catch (err) {
+      showToast((err as Error).message);
+    } finally {
+      setSubmittingInstaPay(false);
     }
   };
 
@@ -2205,10 +2262,11 @@ export default function App() {
                       </span>
                     )}
                   </div>
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                     {(
                       [
                         { id: 'cash', label: `💵 ${t.cash}` },
+                        { id: 'instapay', label: `⚡ InstaPay` },
                         { id: 'card', label: `💳 ${t.card}` },
                         {
                           id: 'wallet',
@@ -2230,6 +2288,40 @@ export default function App() {
                       </button>
                     ))}
                   </div>
+
+                  {paymentMethod === 'instapay' && (
+                    <div className="space-y-2.5 pt-1">
+                      <InstaPayPayCard
+                        lang={lang}
+                        config={paymentConfig}
+                        amount={effectiveTotal}
+                      />
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 bg-purple-50 p-3 rounded-2xl border border-purple-200">
+                        <input
+                          type="text"
+                          placeholder={
+                            lang === 'ar'
+                              ? 'رقم مرجع التحويل (لو حولت الآن - أو بعد الطلب)'
+                              : 'InstaPay Ref Code (optional now)'
+                          }
+                          value={checkoutInstaPayRef}
+                          onChange={(e) => setCheckoutInstaPayRef(e.target.value)}
+                          className="px-3 py-2 rounded-xl border border-purple-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-purple-500"
+                        />
+                        <input
+                          type="text"
+                          placeholder={
+                            lang === 'ar'
+                              ? 'حسابك المرسل منه (مثال: name@instapay)'
+                              : 'Sender IPA / Phone (optional)'
+                          }
+                          value={checkoutInstaPaySender}
+                          onChange={(e) => setCheckoutInstaPaySender(e.target.value)}
+                          className="px-3 py-2 rounded-xl border border-purple-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-purple-500"
+                        />
+                      </div>
+                    </div>
+                  )}
 
                   {/* Driver Tipping */}
                   <div className="space-y-1.5 pt-1 border-t border-slate-100">
@@ -2482,6 +2574,88 @@ export default function App() {
                         </button>
                       </div>
                     </div>
+
+                    {/* InstaPay Order Payment Status / Confirmation Card */}
+                    {trackedOrder.paymentMethod === 'instapay' && (
+                      <div className="space-y-3">
+                        {trackedOrder.paymentStatus === 'paid' ? (
+                          <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-extrabold flex items-center justify-between">
+                            <span>
+                              {lang === 'ar'
+                                ? '✅ تم تأكيد دفع الطلب عبر InstaPay'
+                                : '✅ Order Paid & Confirmed via InstaPay'}
+                            </span>
+                            {trackedOrder.paymentReference && (
+                              <span className="font-mono text-[11px]">
+                                {trackedOrder.paymentReference}
+                              </span>
+                            )}
+                          </div>
+                        ) : trackedOrder.paymentStatus === 'pending_verification' ? (
+                          <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-bold flex items-center justify-between gap-2">
+                            <span>
+                              {lang === 'ar'
+                                ? '⏳ تم استلام مرجع تحويل إنستا باي وجاري التأكيد'
+                                : '⏳ InstaPay transfer reference submitted, awaiting confirmation'}
+                            </span>
+                            {trackedOrder.paymentReference && (
+                              <span className="font-mono font-extrabold">
+                                {trackedOrder.paymentReference}
+                              </span>
+                            )}
+                          </div>
+                        ) : trackedOrder.paymentStatus === 'refunded' ? (
+                          <div className="p-3 rounded-2xl bg-sky-50 border border-sky-200 text-sky-800 text-xs font-bold">
+                            {lang === 'ar'
+                              ? '💸 تم استرداد مبلغ الطلب لمحفظتك في كارتو'
+                              : '💸 Payment refunded to your Carto Wallet'}
+                          </div>
+                        ) : (
+                          trackedOrder.status !== 'cancelled' && (
+                            <div className="space-y-2.5">
+                              <InstaPayPayCard
+                                lang={lang}
+                                config={paymentConfig}
+                                amount={trackedOrder.total}
+                                orderId={trackedOrder.id}
+                              />
+                              <div className="flex flex-col sm:flex-row gap-2 bg-purple-50 p-3 rounded-2xl border border-purple-200">
+                                <input
+                                  type="text"
+                                  placeholder={
+                                    lang === 'ar'
+                                      ? 'أدخل رقم مرجع تحويل InstaPay'
+                                      : 'Enter InstaPay Ref Code'
+                                  }
+                                  value={orderInstaPayRef}
+                                  onChange={(e) => setOrderInstaPayRef(e.target.value)}
+                                  className="flex-1 px-3 py-2 rounded-xl border border-purple-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-purple-500"
+                                />
+                                <input
+                                  type="text"
+                                  placeholder={
+                                    lang === 'ar'
+                                      ? 'حسابك المرسل (اختياري)'
+                                      : 'Your IPA (optional)'
+                                  }
+                                  value={orderInstaPaySender}
+                                  onChange={(e) => setOrderInstaPaySender(e.target.value)}
+                                  className="px-3 py-2 rounded-xl border border-purple-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-purple-500"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={submittingInstaPay}
+                                  onClick={() => handleSubmitOrderInstaPayRef(trackedOrder.id)}
+                                  className="px-4 py-2 rounded-xl bg-purple-700 hover:bg-purple-800 text-white font-extrabold text-xs disabled:opacity-50 shrink-0"
+                                >
+                                  {lang === 'ar' ? 'تأكيد التحويل' : 'Confirm Paid'}
+                                </button>
+                              </div>
+                            </div>
+                          )
+                        )}
+                      </div>
+                    )}
 
                     {/* Visual Step Progress Bar */}
                     {trackedOrder.status !== 'cancelled' && (
@@ -3133,6 +3307,18 @@ export default function App() {
                   ? 'شحن المحفظة بتحويل فعلي (مراجعة فورية):'
                   : 'Real-Money Wallet Top-Up (Transfer Verification):'}
               </div>
+
+              {topupForm.method === 'instapay' && (
+                <InstaPayPayCard
+                  lang={lang}
+                  config={paymentConfig}
+                  amount={
+                    Number(topupForm.amount) ||
+                    paymentConfig?.minTopUpEgp ||
+                    20
+                  }
+                />
+              )}
 
               {paymentConfig && (
                 <div className="text-[11px] bg-white border border-violet-200 rounded-xl p-2.5 space-y-1 text-slate-700">

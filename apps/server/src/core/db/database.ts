@@ -383,6 +383,17 @@ export function initSchema(db: DatabaseSync): void {
       updated_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS instapay_receipts (
+      id TEXT PRIMARY KEY,
+      amount REAL NOT NULL,
+      reference_code TEXT NOT NULL UNIQUE,
+      sender_info TEXT NOT NULL DEFAULT '',
+      raw_text TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'unmatched',
+      matched_target TEXT,
+      created_at TEXT NOT NULL
+    );
+
     -- Production composite indexes for million-row scalability
     CREATE INDEX IF NOT EXISTS idx_stores_geo ON stores(is_open, category, lat, lng);
     CREATE INDEX IF NOT EXISTS idx_products_store_avail ON products(store_id, is_available, popular);
@@ -393,6 +404,7 @@ export function initSchema(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_orders_status_created ON orders(status, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_wallet_tx_user_created ON wallet_transactions(user_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_topups_status_created ON wallet_topup_requests(status, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_instapay_receipts_status ON instapay_receipts(status, amount, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_notifications_user_created ON notifications(user_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_ai_keys_pool ON ai_api_keys(is_active, priority, request_count);
   `);
@@ -432,4 +444,12 @@ export function initSchema(db: DatabaseSync): void {
 
   ensureColumn(db, 'drivers', 'gps_source', "TEXT NOT NULL DEFAULT 'stored'");
   ensureColumn(db, 'drivers', 'last_live_gps_at', 'TEXT');
+
+  ensureColumn(db, 'orders', 'payment_status', "TEXT NOT NULL DEFAULT 'unpaid'");
+  ensureColumn(db, 'orders', 'payment_reference', 'TEXT');
+  ensureColumn(db, 'orders', 'instapay_sender', 'TEXT');
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_orders_payment_ref ON orders(payment_reference);
+    CREATE INDEX IF NOT EXISTS idx_orders_payment_method ON orders(payment_method, payment_status, created_at DESC);
+  `);
 }

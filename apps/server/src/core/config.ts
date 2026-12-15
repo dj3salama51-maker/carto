@@ -29,6 +29,7 @@ export const config = {
   paymobApiKey: process.env.PAYMOB_API_KEY ?? '',
   paymobIntegrationId: process.env.PAYMOB_INTEGRATION_ID ?? '',
   paymobHmacSecret: process.env.PAYMOB_HMAC_SECRET ?? '',
+  instapayWebhookSecret: process.env.INSTAPAY_WEBHOOK_SECRET ?? '',
   stripeSecretKey: process.env.STRIPE_SECRET_KEY ?? '',
   stripeWebhookSecret: process.env.STRIPE_WEBHOOK_SECRET ?? '',
   corsOrigin: process.env.CORS_ORIGIN ?? '*',

@@ -138,7 +138,10 @@ export function createApp(options?: CreateAppOptions) {
   app.use('/api', createGeoRouter(geoService));
   app.use('/api', createZonesRouter(zonesService));
   app.use('/api', createNotificationsRouter(notificationsService));
-  app.use('/api', createWalletRouter(walletService, notificationsService, seedDemo));
+  app.use(
+    '/api',
+    createWalletRouter(walletService, notificationsService, seedDemo, ordersService)
+  );
   app.use('/api', createOrdersRouter(ordersService));
   app.use('/api', createMerchantRouter(db, ordersService));
   app.use('/api', createAIRouter(aiService));
