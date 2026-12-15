@@ -17,6 +17,7 @@ interface CartoMapProps {
   polylines?: Array<Array<[number, number]>>;
   pickerMode?: boolean;
   pinEmoji?: string;
+  pickerHint?: string;
   onCenterChange?: (lat: number, lng: number) => void;
   onSelectPoint?: (lat: number, lng: number) => void;
   heightClass?: string;
@@ -28,6 +29,7 @@ export function CartoMap({
   polylines,
   pickerMode = false,
   pinEmoji = '🏪',
+  pickerHint = 'انقر أو اسحب الخريطة لتثبيت الموقع',
   onCenterChange,
   onSelectPoint,
   heightClass = 'h-80',
@@ -36,12 +38,13 @@ export function CartoMap({
   const mapRef = useRef<L.Map | null>(null);
   const layerRef = useRef<L.LayerGroup | null>(null);
   const lastProgrammaticCenter = useRef<{ lat: number; lng: number }>(center);
-  const suppressMoveEnd = useRef(false);
+  const ignoreMoveEndUntilRef = useRef<number>(0);
 
   useEffect(() => {
-    if (!containerRef.current || mapRef.current) return;
+    const el = containerRef.current;
+    if (!el || mapRef.current) return;
 
-    const map = L.map(containerRef.current, {
+    const map = L.map(el, {
       center: [center.lat, center.lng],
       zoom: pickerMode ? 15 : 13,
       zoomControl: true,
@@ -56,13 +59,26 @@ export function CartoMap({
     mapRef.current = map;
     layerRef.current = group;
 
-    // Ensure tiles render properly when mounted inside animated/scrolling modals
-    const sizeTimer = setTimeout(() => {
+    // Ensure tiles and click coordinates stay accurate when mounted inside modals
+    const sizeTimer1 = setTimeout(() => {
       map.invalidateSize();
-    }, 150);
+    }, 120);
+    const sizeTimer2 = setTimeout(() => {
+      map.invalidateSize();
+    }, 350);
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => {
+        map.invalidateSize();
+      });
+      ro.observe(el);
+    }
 
     return () => {
-      clearTimeout(sizeTimer);
+      clearTimeout(sizeTimer1);
+      clearTimeout(sizeTimer2);
+      ro?.disconnect();
       map.remove();
       mapRef.current = null;
       layerRef.current = null;
@@ -74,21 +90,27 @@ export function CartoMap({
     if (!map) return;
 
     const handleClick = (e: L.LeafletMouseEvent) => {
+      const lat = Number(e.latlng.lat.toFixed(6));
+      const lng = Number(e.latlng.lng.toFixed(6));
       if (pickerMode) {
-        map.panTo(e.latlng, { animate: true });
+        lastProgrammaticCenter.current = { lat, lng };
+        ignoreMoveEndUntilRef.current = Date.now() + 450;
+        map.panTo([lat, lng], { animate: true });
+        onCenterChange?.(lat, lng);
       }
-      onSelectPoint?.(e.latlng.lat, e.latlng.lng);
+      onSelectPoint?.(lat, lng);
     };
 
     const handleMoveEnd = () => {
       if (!pickerMode) return;
-      if (suppressMoveEnd.current) {
-        suppressMoveEnd.current = false;
+      if (Date.now() < ignoreMoveEndUntilRef.current) {
         return;
       }
       const c = map.getCenter();
-      lastProgrammaticCenter.current = { lat: c.lat, lng: c.lng };
-      onCenterChange?.(Number(c.lat.toFixed(6)), Number(c.lng.toFixed(6)));
+      const lat = Number(c.lat.toFixed(6));
+      const lng = Number(c.lng.toFixed(6));
+      lastProgrammaticCenter.current = { lat, lng };
+      onCenterChange?.(lat, lng);
     };
 
     map.on('click', handleClick);
@@ -107,9 +129,9 @@ export function CartoMap({
     const diffLng = Math.abs(center.lng - lastProgrammaticCenter.current.lng);
     if (diffLat > 0.0001 || diffLng > 0.0001) {
       lastProgrammaticCenter.current = center;
-      suppressMoveEnd.current = true;
-      map.flyTo([center.lat, center.lng], Math.max(map.getZoom(), 15), {
-        duration: 0.55,
+      ignoreMoveEndUntilRef.current = Date.now() + 650;
+      map.setView([center.lat, center.lng], Math.max(map.getZoom(), 15), {
+        animate: true,
       });
     }
   }, [center.lat, center.lng, pickerMode]);
@@ -165,18 +187,25 @@ export function CartoMap({
 
   return (
     <div
-      className={`relative w-full rounded-2xl overflow-hidden border border-slate-200 ${heightClass}`}
+      className={`relative isolate w-full rounded-2xl overflow-hidden border border-slate-200 ${heightClass}`}
     >
       <div ref={containerRef} className="w-full h-full" />
       {pickerMode && (
-        <div className="pointer-events-none absolute inset-0 z-[400] flex items-center justify-center">
-          <div className="-translate-y-4 flex flex-col items-center">
-            <div className="w-10 h-10 rounded-full bg-indigo-600 text-white border-[3px] border-white shadow-xl flex items-center justify-center text-lg">
-              {pinEmoji}
+        <>
+          <div className="pointer-events-none absolute inset-0 z-[400] flex items-center justify-center">
+            <div className="-translate-y-4 flex flex-col items-center">
+              <div className="w-10 h-10 rounded-full bg-indigo-600 text-white border-[3px] border-white shadow-xl flex items-center justify-center text-lg">
+                {pinEmoji}
+              </div>
+              <div className="w-2.5 h-2.5 bg-indigo-950/40 rounded-full blur-[1px] mt-0.5" />
             </div>
-            <div className="w-2.5 h-2.5 bg-indigo-950/40 rounded-full blur-[1px] mt-0.5" />
           </div>
-        </div>
+          <div className="pointer-events-none absolute bottom-2 inset-x-0 z-[400] flex justify-center px-2">
+            <span className="px-2.5 py-1 rounded-full bg-slate-950/75 text-white text-[10px] font-bold shadow">
+              {pickerHint}
+            </span>
+          </div>
+        </>
       )}
     </div>
   );

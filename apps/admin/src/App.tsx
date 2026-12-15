@@ -407,13 +407,28 @@ export default function App() {
         );
         const resolved = res.result.shortName || res.result.displayName;
         if (resolved) {
-          setStoreForm((prev) => ({
-            ...prev,
-            lat,
-            lng,
-            addressAr: lang === 'ar' ? resolved : prev.addressAr,
-            addressEn: lang === 'en' ? resolved : prev.addressEn,
-          }));
+          setStoreForm((prev) => {
+            if (lang === 'ar') {
+              const syncEn =
+                !prev.addressEn.trim() || prev.addressEn === 'Downtown, Cairo';
+              return {
+                ...prev,
+                lat,
+                lng,
+                addressAr: resolved,
+                addressEn: syncEn ? resolved : prev.addressEn,
+              };
+            }
+            const syncAr =
+              !prev.addressAr.trim() || prev.addressAr === 'وسط البلد، القاهرة';
+            return {
+              ...prev,
+              lat,
+              lng,
+              addressEn: resolved,
+              addressAr: syncAr ? resolved : prev.addressAr,
+            };
+          });
         }
       } catch {
         // Keep manual coordinates if reverse geocode fails
@@ -425,13 +440,30 @@ export default function App() {
   );
 
   const handleDetectStoreGps = () => {
-    if (!navigator.geolocation) return;
-    navigator.geolocation.getCurrentPosition((pos) => {
-      handleStorePinMove(
-        Number(pos.coords.latitude.toFixed(6)),
-        Number(pos.coords.longitude.toFixed(6))
+    if (!navigator.geolocation) {
+      showToast(
+        lang === 'ar'
+          ? 'المتصفح لا يدعم تحديد الموقع GPS'
+          : 'Browser does not support GPS'
       );
-    });
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        handleStorePinMove(
+          Number(pos.coords.latitude.toFixed(6)),
+          Number(pos.coords.longitude.toFixed(6))
+        );
+      },
+      () => {
+        showToast(
+          lang === 'ar'
+            ? 'تعذّر الوصول لموقعك؛ فعّل إذن الموقع أو حرّك الخريطة يدوياً'
+            : 'Location access denied; drag or click the map instead'
+        );
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
   };
 
   // ---------- STORES CRUD HANDLERS ----------
@@ -490,14 +522,18 @@ export default function App() {
   const handleSaveStore = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!token) return;
+    const nameAr = storeForm.nameAr.trim() || storeForm.nameEn.trim();
+    const nameEn = storeForm.nameEn.trim() || storeForm.nameAr.trim();
+    const addressAr = storeForm.addressAr.trim() || storeForm.addressEn.trim();
+    const addressEn = storeForm.addressEn.trim() || storeForm.addressAr.trim();
     const payload = {
-      nameAr: storeForm.nameAr.trim(),
-      nameEn: storeForm.nameEn.trim(),
+      nameAr,
+      nameEn,
       descriptionAr: storeForm.descriptionAr.trim() || 'متجر شريك على Carto',
       descriptionEn: storeForm.descriptionEn.trim() || 'Carto partner store',
       category: storeForm.category,
-      addressAr: storeForm.addressAr.trim(),
-      addressEn: storeForm.addressEn.trim(),
+      addressAr,
+      addressEn,
       lat: Number(storeForm.lat),
       lng: Number(storeForm.lng),
       prepMinutes: Number(storeForm.prepMinutes),
@@ -1337,6 +1373,13 @@ export default function App() {
                     </button>
                     <button
                       onClick={() => openEditStoreModal(s)}
+                      className="px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-[11px] font-bold flex items-center gap-1"
+                    >
+                      <MapPin className="w-3.5 h-3.5" />
+                      {lang === 'ar' ? 'الموقع' : 'Map'}
+                    </button>
+                    <button
+                      onClick={() => openEditStoreModal(s)}
                       className="px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[11px] font-bold flex items-center gap-1"
                     >
                       <Edit3 className="w-3.5 h-3.5" />
@@ -1765,7 +1808,7 @@ export default function App() {
 
       {/* Store Create / Edit Modal */}
       {storeModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[1100] bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white w-full max-w-xl rounded-3xl shadow-2xl max-h-[90vh] overflow-y-auto p-5 space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h3 className="font-extrabold text-base text-slate-900">
@@ -1788,7 +1831,7 @@ export default function App() {
             <form onSubmit={handleSaveStore} className="space-y-3 text-xs">
               <div className="grid grid-cols-2 gap-2">
                 <input
-                  required
+                  required={lang === 'ar'}
                   placeholder={lang === 'ar' ? 'اسم المتجر بالعربية' : 'Arabic Name'}
                   value={storeForm.nameAr}
                   onChange={(e) =>
@@ -1797,8 +1840,8 @@ export default function App() {
                   className="px-3 py-2.5 rounded-xl border border-slate-200"
                 />
                 <input
-                  required
-                  placeholder={lang === 'ar' ? 'اسم المتجر بالإنجليزية' : 'English Name'}
+                  required={lang === 'en'}
+                  placeholder={lang === 'ar' ? 'اسم المتجر بالإنجليزية (اختياري)' : 'English Name'}
                   value={storeForm.nameEn}
                   onChange={(e) =>
                     setStoreForm({ ...storeForm, nameEn: e.target.value })
@@ -1909,17 +1952,18 @@ export default function App() {
                           key={`${item.lat}-${item.lng}-${idx}`}
                           type="button"
                           onClick={() => {
+                            const resolved = item.shortName || item.displayName;
                             setStoreForm((prev) => ({
                               ...prev,
                               lat: item.lat,
                               lng: item.lng,
                               addressAr:
-                                lang === 'ar'
-                                  ? item.shortName || item.displayName
+                                lang === 'ar' || !prev.addressAr.trim() || prev.addressAr === 'وسط البلد، القاهرة'
+                                  ? resolved
                                   : prev.addressAr,
                               addressEn:
-                                lang === 'en'
-                                  ? item.shortName || item.displayName
+                                lang === 'en' || !prev.addressEn.trim() || prev.addressEn === 'Downtown, Cairo'
+                                  ? resolved
                                   : prev.addressEn,
                             }));
                             setStoreGeoQuery(item.shortName);
@@ -1940,12 +1984,19 @@ export default function App() {
                 </div>
 
                 <CartoMap
+                  key={editingStoreId ?? 'new-store'}
                   center={{ lat: storeForm.lat, lng: storeForm.lng }}
                   markers={[]}
                   pickerMode={true}
                   pinEmoji={storeForm.imageEmoji || '🏪'}
+                  pickerHint={
+                    lang === 'ar'
+                      ? 'انقر أو اسحب الخريطة لتثبيت موقع المتجر'
+                      : 'Click or drag map to set store location'
+                  }
                   onCenterChange={handleStorePinMove}
-                  heightClass="h-48"
+                  onSelectPoint={handleStorePinMove}
+                  heightClass="h-56"
                 />
                 <div className="text-[10px] text-slate-500 flex justify-between">
                   <span>
@@ -1963,7 +2014,7 @@ export default function App() {
 
               <div className="grid grid-cols-2 gap-2">
                 <input
-                  required
+                  required={lang === 'ar'}
                   placeholder={lang === 'ar' ? 'العنوان بالعربية' : 'Address AR'}
                   value={storeForm.addressAr}
                   onChange={(e) =>
@@ -1972,8 +2023,8 @@ export default function App() {
                   className="px-3 py-2.5 rounded-xl border border-slate-200"
                 />
                 <input
-                  required
-                  placeholder={lang === 'ar' ? 'العنوان بالإنجليزية' : 'Address EN'}
+                  required={lang === 'en'}
+                  placeholder={lang === 'ar' ? 'العنوان بالإنجليزية (اختياري)' : 'Address EN'}
                   value={storeForm.addressEn}
                   onChange={(e) =>
                     setStoreForm({ ...storeForm, addressEn: e.target.value })
@@ -2066,7 +2117,7 @@ export default function App() {
 
       {/* Product Create / Edit Modal */}
       {productModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[1100] bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white w-full max-w-xl rounded-3xl shadow-2xl max-h-[90vh] overflow-y-auto p-5 space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h3 className="font-extrabold text-base text-slate-900">
@@ -2259,7 +2310,7 @@ export default function App() {
 
       {/* Driver Create / Edit Modal */}
       {driverModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[1100] bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white w-full max-w-lg rounded-3xl shadow-2xl max-h-[90vh] overflow-y-auto p-5 space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h3 className="font-extrabold text-base text-slate-900">
@@ -2372,14 +2423,23 @@ export default function App() {
                     : 'Pin Driver GPS Location on Map'}
                 </div>
                 <CartoMap
+                  key={editingDriverId ?? 'new-driver'}
                   center={{ lat: driverForm.lat, lng: driverForm.lng }}
                   markers={[]}
                   pickerMode={true}
                   pinEmoji={VEHICLE_LABELS[driverForm.vehicleType].emoji}
+                  pickerHint={
+                    lang === 'ar'
+                      ? 'انقر أو اسحب الخريطة لتثبيت موقع الدليفري'
+                      : 'Click or drag map to set driver GPS'
+                  }
                   onCenterChange={(lat, lng) =>
                     setDriverForm((prev) => ({ ...prev, lat, lng }))
                   }
-                  heightClass="h-40"
+                  onSelectPoint={(lat, lng) =>
+                    setDriverForm((prev) => ({ ...prev, lat, lng }))
+                  }
+                  heightClass="h-44"
                 />
               </div>
 
@@ -2456,7 +2516,7 @@ export default function App() {
 
       {/* Order Inspector Modal */}
       {inspectedOrder && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[1100] bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white w-full max-w-2xl rounded-3xl shadow-2xl max-h-[88vh] overflow-y-auto p-5 space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
