@@ -90,6 +90,9 @@ export function createApp(options?: CreateAppOptions) {
     options?.databaseUrl ?? config.databaseUrl,
     options?.initialSyncedAt ?? null
   );
+  if (!options?.initialSyncedAt && (options?.databaseUrl ?? config.databaseUrl) && resolvedDbPath !== ':memory:') {
+    snapshotManager.scheduleSync();
+  }
 
   const events = new EventBus();
   const app = express();
@@ -202,6 +205,7 @@ export function createApp(options?: CreateAppOptions) {
       io.close(() => {
         if (httpServer.listening) {
           httpServer.close(() => resolve());
+          httpServer.closeAllConnections?.();
         } else {
           resolve();
         }

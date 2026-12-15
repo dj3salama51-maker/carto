@@ -46,5 +46,9 @@ export const config = {
   stripeWebhookSecret: process.env.STRIPE_WEBHOOK_SECRET ?? '',
   corsOrigin: process.env.CORS_ORIGIN ?? '*',
   redisUrl: process.env.REDIS_URL ?? '',
-  databaseUrl: process.env.DATABASE_URL ?? '',
+  databaseUrl:
+    process.env.DATABASE_URL ||
+    process.env.DATABASE_PRIVATE_URL ||
+    process.env.DATABASE_PUBLIC_URL ||
+    '',
 };
