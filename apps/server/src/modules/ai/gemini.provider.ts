@@ -1,6 +1,11 @@
 import type { AIChatResponse } from '@carto/shared';
 import { config } from '../../core/config.js';
-import { AIProviderError, type AIContext, type AIProvider } from './ai.provider.js';
+import {
+  AIProviderError,
+  extractUpstreamAIError,
+  type AIContext,
+  type AIProvider,
+} from './ai.provider.js';
 import { applyStructuredLLMOutput, buildGroundedAIPrompt } from './aiCatalogHelper.js';
 import { LocalSmartAIProvider } from './local.provider.js';
 
@@ -9,8 +14,8 @@ export class GeminiAIProvider implements AIProvider {
   private readonly fallback = new LocalSmartAIProvider();
 
   async assistOrder(ctx: AIContext): Promise<AIChatResponse> {
-    const apiKey = ctx.runtimeCredentials?.apiKey || config.geminiApiKey;
-    const model = ctx.runtimeCredentials?.model || config.geminiModel;
+    const apiKey = (ctx.runtimeCredentials?.apiKey || config.geminiApiKey).trim();
+    const model = (ctx.runtimeCredentials?.model || config.geminiModel).trim();
 
     if (!apiKey) {
       if (ctx.runtimeCredentials) {
@@ -39,7 +44,7 @@ export class GeminiAIProvider implements AIProvider {
     if (!response.ok) {
       const errText = await response.text().catch(() => '');
       throw new AIProviderError(
-        `Gemini HTTP ${response.status}: ${errText.slice(0, 140)}`,
+        extractUpstreamAIError('Gemini', response.status, errText),
         response.status,
         response.status === 429
       );

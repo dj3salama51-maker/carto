@@ -1,6 +1,11 @@
 import type { AIChatResponse } from '@carto/shared';
 import { config } from '../../core/config.js';
-import { AIProviderError, type AIContext, type AIProvider } from './ai.provider.js';
+import {
+  AIProviderError,
+  extractUpstreamAIError,
+  type AIContext,
+  type AIProvider,
+} from './ai.provider.js';
 import { applyStructuredLLMOutput, buildGroundedAIPrompt } from './aiCatalogHelper.js';
 import { LocalSmartAIProvider } from './local.provider.js';
 
@@ -9,8 +14,8 @@ export class OpenAIProvider implements AIProvider {
   private readonly fallback = new LocalSmartAIProvider();
 
   async assistOrder(ctx: AIContext): Promise<AIChatResponse> {
-    const apiKey = ctx.runtimeCredentials?.apiKey || config.openaiApiKey;
-    const model = ctx.runtimeCredentials?.model || config.openaiModel;
+    const apiKey = (ctx.runtimeCredentials?.apiKey || config.openaiApiKey).trim();
+    const model = (ctx.runtimeCredentials?.model || config.openaiModel).trim();
 
     if (!apiKey) {
       if (ctx.runtimeCredentials) {
@@ -45,7 +50,7 @@ export class OpenAIProvider implements AIProvider {
     if (!response.ok) {
       const errText = await response.text().catch(() => '');
       throw new AIProviderError(
-        `OpenAI HTTP ${response.status}: ${errText.slice(0, 140)}`,
+        extractUpstreamAIError('OpenAI', response.status, errText),
         response.status,
         response.status === 429
       );

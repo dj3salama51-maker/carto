@@ -2779,7 +2779,10 @@ export default function App() {
                               {' / '}
                               <span className="font-bold text-rose-600">{k.errorCount} err</span>
                               {k.lastError && (
-                                <div className="text-[10px] text-rose-500 truncate max-w-[160px]">
+                                <div
+                                  dir="ltr"
+                                  className="text-[11px] text-rose-600 mt-1 max-w-[280px] whitespace-normal break-words font-mono bg-rose-50 px-2 py-1 rounded-lg border border-rose-100"
+                                >
                                   {k.lastError}
                                 </div>
                               )}
@@ -2813,6 +2816,20 @@ export default function App() {
                                     ? 'اختبار'
                                     : 'Test'}
                                 </button>
+                                {inCooldown && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleToggleAiKey(k.id, {
+                                        isActive: true,
+                                        clearCooldown: true,
+                                      })
+                                    }
+                                    className="px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 font-bold"
+                                  >
+                                    {lang === 'ar' ? 'فك التهدئة' : 'Reset'}
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() =>
