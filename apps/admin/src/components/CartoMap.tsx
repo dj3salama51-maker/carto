@@ -15,6 +15,10 @@ interface CartoMapProps {
   center: { lat: number; lng: number };
   markers: MapMarker[];
   polylines?: Array<Array<[number, number]>>;
+  pickerMode?: boolean;
+  pinEmoji?: string;
+  onCenterChange?: (lat: number, lng: number) => void;
+  onSelectPoint?: (lat: number, lng: number) => void;
   heightClass?: string;
 }
 
@@ -22,18 +26,24 @@ export function CartoMap({
   center,
   markers,
   polylines,
+  pickerMode = false,
+  pinEmoji = '🏪',
+  onCenterChange,
+  onSelectPoint,
   heightClass = 'h-80',
 }: CartoMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const layerRef = useRef<L.LayerGroup | null>(null);
+  const lastProgrammaticCenter = useRef<{ lat: number; lng: number }>(center);
+  const suppressMoveEnd = useRef(false);
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
 
     const map = L.map(containerRef.current, {
       center: [center.lat, center.lng],
-      zoom: 13,
+      zoom: pickerMode ? 15 : 13,
       zoomControl: true,
     });
 
@@ -46,12 +56,63 @@ export function CartoMap({
     mapRef.current = map;
     layerRef.current = group;
 
+    // Ensure tiles render properly when mounted inside animated/scrolling modals
+    const sizeTimer = setTimeout(() => {
+      map.invalidateSize();
+    }, 150);
+
     return () => {
+      clearTimeout(sizeTimer);
       map.remove();
       mapRef.current = null;
       layerRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    const handleClick = (e: L.LeafletMouseEvent) => {
+      if (pickerMode) {
+        map.panTo(e.latlng, { animate: true });
+      }
+      onSelectPoint?.(e.latlng.lat, e.latlng.lng);
+    };
+
+    const handleMoveEnd = () => {
+      if (!pickerMode) return;
+      if (suppressMoveEnd.current) {
+        suppressMoveEnd.current = false;
+        return;
+      }
+      const c = map.getCenter();
+      lastProgrammaticCenter.current = { lat: c.lat, lng: c.lng };
+      onCenterChange?.(Number(c.lat.toFixed(6)), Number(c.lng.toFixed(6)));
+    };
+
+    map.on('click', handleClick);
+    map.on('moveend', handleMoveEnd);
+    return () => {
+      map.off('click', handleClick);
+      map.off('moveend', handleMoveEnd);
+    };
+  }, [pickerMode, onSelectPoint, onCenterChange]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !pickerMode) return;
+
+    const diffLat = Math.abs(center.lat - lastProgrammaticCenter.current.lat);
+    const diffLng = Math.abs(center.lng - lastProgrammaticCenter.current.lng);
+    if (diffLat > 0.0001 || diffLng > 0.0001) {
+      lastProgrammaticCenter.current = center;
+      suppressMoveEnd.current = true;
+      map.flyTo([center.lat, center.lng], Math.max(map.getZoom(), 15), {
+        duration: 0.55,
+      });
+    }
+  }, [center.lat, center.lng, pickerMode]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -96,16 +157,27 @@ export function CartoMap({
       }
     }
 
-    if (markers.length > 1) {
+    if (!pickerMode && markers.length > 1) {
       const bounds = L.latLngBounds(markers.map((m) => [m.lat, m.lng]));
       map.fitBounds(bounds, { padding: [36, 36], maxZoom: 15 });
     }
-  }, [markers, polylines]);
+  }, [markers, polylines, pickerMode]);
 
   return (
     <div
-      ref={containerRef}
-      className={`w-full rounded-2xl overflow-hidden border border-slate-200 ${heightClass}`}
-    />
+      className={`relative w-full rounded-2xl overflow-hidden border border-slate-200 ${heightClass}`}
+    >
+      <div ref={containerRef} className="w-full h-full" />
+      {pickerMode && (
+        <div className="pointer-events-none absolute inset-0 z-[400] flex items-center justify-center">
+          <div className="-translate-y-4 flex flex-col items-center">
+            <div className="w-10 h-10 rounded-full bg-indigo-600 text-white border-[3px] border-white shadow-xl flex items-center justify-center text-lg">
+              {pinEmoji}
+            </div>
+            <div className="w-2.5 h-2.5 bg-indigo-950/40 rounded-full blur-[1px] mt-0.5" />
+          </div>
+        </div>
+      )}
+    </div>
   );
 }

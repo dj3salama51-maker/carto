@@ -4,13 +4,16 @@ import {
   Activity,
   Bot,
   CheckCircle2,
+  Compass,
   Cpu,
   Edit3,
   Eye,
   Languages,
   Layers,
+  Loader2,
   LogOut,
   Map as MapIcon,
+  MapPin,
   MessageSquare,
   Package,
   Plus,
@@ -33,6 +36,7 @@ import {
   VEHICLE_LABELS,
   type DriverMatchCandidate,
   type DriverProfile,
+  type GeocodeResult,
   type LanguageCode,
   type Order,
   type OrderMessage,
@@ -99,6 +103,10 @@ export default function App() {
   // Store Create / Edit Modal
   const [storeModalOpen, setStoreModalOpen] = useState(false);
   const [editingStoreId, setEditingStoreId] = useState<string | null>(null);
+  const [storeGeoQuery, setStoreGeoQuery] = useState('');
+  const [storeGeoResults, setStoreGeoResults] = useState<GeocodeResult[]>([]);
+  const [storeGeoSearching, setStoreGeoSearching] = useState(false);
+  const [storeReversing, setStoreReversing] = useState(false);
   const [storeForm, setStoreForm] = useState({
     nameAr: '',
     nameEn: '',
@@ -360,9 +368,76 @@ export default function App() {
     }
   };
 
+  useEffect(() => {
+    if (!storeModalOpen || !token) return;
+    const trimmed = storeGeoQuery.trim();
+    if (trimmed.length < 2) {
+      setStoreGeoResults([]);
+      return;
+    }
+    const timer = setTimeout(async () => {
+      setStoreGeoSearching(true);
+      try {
+        const res = await apiRequest<{ results: GeocodeResult[] }>(
+          `/api/geo/search?q=${encodeURIComponent(trimmed)}&lang=${lang}&lat=${storeForm.lat}&lng=${storeForm.lng}`,
+          {},
+          token
+        );
+        setStoreGeoResults(res.results);
+      } catch {
+        setStoreGeoResults([]);
+      } finally {
+        setStoreGeoSearching(false);
+      }
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [storeGeoQuery, storeModalOpen, token, lang, storeForm.lat, storeForm.lng]);
+
+  const handleStorePinMove = useCallback(
+    async (lat: number, lng: number) => {
+      setStoreForm((prev) => ({ ...prev, lat, lng }));
+      if (!token) return;
+      setStoreReversing(true);
+      try {
+        const res = await apiRequest<{ result: GeocodeResult }>(
+          `/api/geo/reverse?lat=${lat}&lng=${lng}&lang=${lang}`,
+          {},
+          token
+        );
+        const resolved = res.result.shortName || res.result.displayName;
+        if (resolved) {
+          setStoreForm((prev) => ({
+            ...prev,
+            lat,
+            lng,
+            addressAr: lang === 'ar' ? resolved : prev.addressAr,
+            addressEn: lang === 'en' ? resolved : prev.addressEn,
+          }));
+        }
+      } catch {
+        // Keep manual coordinates if reverse geocode fails
+      } finally {
+        setStoreReversing(false);
+      }
+    },
+    [token, lang]
+  );
+
+  const handleDetectStoreGps = () => {
+    if (!navigator.geolocation) return;
+    navigator.geolocation.getCurrentPosition((pos) => {
+      handleStorePinMove(
+        Number(pos.coords.latitude.toFixed(6)),
+        Number(pos.coords.longitude.toFixed(6))
+      );
+    });
+  };
+
   // ---------- STORES CRUD HANDLERS ----------
   const openCreateStoreModal = () => {
     setEditingStoreId(null);
+    setStoreGeoQuery('');
+    setStoreGeoResults([]);
     setStoreForm({
       nameAr: '',
       nameEn: '',
@@ -387,6 +462,8 @@ export default function App() {
 
   const openEditStoreModal = (s: Store) => {
     setEditingStoreId(s.id);
+    setStoreGeoQuery('');
+    setStoreGeoResults([]);
     setStoreForm({
       nameAr: s.nameAr,
       nameEn: s.nameEn,
@@ -1762,6 +1839,99 @@ export default function App() {
                 </label>
               </div>
 
+              <div className="space-y-2 rounded-2xl border border-slate-200 bg-slate-50 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-extrabold text-slate-800 flex items-center gap-1.5">
+                    <MapPin className="w-4 h-4 text-indigo-600" />
+                    {lang === 'ar'
+                      ? 'تحديد موقع المتجر على الخريطة (حرّك الخريطة أو ابحث)'
+                      : 'Pin Store Location on Map (Drag map or search)'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleDetectStoreGps}
+                    className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold flex items-center gap-1"
+                  >
+                    <Compass className="w-3.5 h-3.5" />
+                    {lang === 'ar' ? 'موقعي الحالي' : 'My GPS'}
+                  </button>
+                </div>
+
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute top-2.5 start-3" />
+                  <input
+                    type="text"
+                    value={storeGeoQuery}
+                    onChange={(e) => setStoreGeoQuery(e.target.value)}
+                    placeholder={
+                      lang === 'ar'
+                        ? 'ابحث عن الشارع أو المنطقة لنقل الدبوس (مثال: المعادي، الزمالك)...'
+                        : 'Search street or neighborhood to move pin...'
+                    }
+                    className="w-full ps-8 pe-8 py-2 rounded-xl border border-slate-200 bg-white text-xs"
+                  />
+                  {storeGeoSearching && (
+                    <Loader2 className="w-3.5 h-3.5 text-indigo-600 animate-spin absolute top-2.5 end-3" />
+                  )}
+                  {storeGeoResults.length > 0 && (
+                    <div className="absolute z-[500] inset-x-0 mt-1 bg-white border border-slate-200 rounded-xl shadow-lg max-h-44 overflow-y-auto divide-y divide-slate-100">
+                      {storeGeoResults.map((item, idx) => (
+                        <button
+                          key={`${item.lat}-${item.lng}-${idx}`}
+                          type="button"
+                          onClick={() => {
+                            setStoreForm((prev) => ({
+                              ...prev,
+                              lat: item.lat,
+                              lng: item.lng,
+                              addressAr:
+                                lang === 'ar'
+                                  ? item.shortName || item.displayName
+                                  : prev.addressAr,
+                              addressEn:
+                                lang === 'en'
+                                  ? item.shortName || item.displayName
+                                  : prev.addressEn,
+                            }));
+                            setStoreGeoQuery(item.shortName);
+                            setStoreGeoResults([]);
+                          }}
+                          className="w-full text-start px-3 py-2 hover:bg-indigo-50 text-[11px]"
+                        >
+                          <div className="font-bold text-slate-900 truncate">
+                            📍 {item.shortName}
+                          </div>
+                          <div className="text-[10px] text-slate-500 truncate">
+                            {item.displayName}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <CartoMap
+                  center={{ lat: storeForm.lat, lng: storeForm.lng }}
+                  markers={[]}
+                  pickerMode={true}
+                  pinEmoji={storeForm.imageEmoji || '🏪'}
+                  onCenterChange={handleStorePinMove}
+                  heightClass="h-48"
+                />
+                <div className="text-[10px] text-slate-500 flex justify-between">
+                  <span>
+                    {storeReversing
+                      ? lang === 'ar'
+                        ? 'جاري قراءة اسم الشارع...'
+                        : 'Resolving address...'
+                      : `GPS: ${storeForm.lat.toFixed(5)}, ${storeForm.lng.toFixed(5)}`}
+                  </span>
+                  <span className="text-indigo-600 font-bold">
+                    {lang === 'ar' ? 'انقر أو اسحب الخريطة' : 'Click or drag map'}
+                  </span>
+                </div>
+              </div>
+
               <div className="grid grid-cols-2 gap-2">
                 <input
                   required
@@ -2162,6 +2332,25 @@ export default function App() {
                     })
                   }
                   className="px-3 py-2.5 rounded-xl border border-slate-200"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-bold text-slate-700 flex items-center gap-1">
+                  <MapPin className="w-3.5 h-3.5 text-emerald-600" />
+                  {lang === 'ar'
+                    ? 'حدد موقع الدليفري على الخريطة (اسحب أو انقر)'
+                    : 'Pin Driver GPS Location on Map'}
+                </div>
+                <CartoMap
+                  center={{ lat: driverForm.lat, lng: driverForm.lng }}
+                  markers={[]}
+                  pickerMode={true}
+                  pinEmoji={VEHICLE_LABELS[driverForm.vehicleType].emoji}
+                  onCenterChange={(lat, lng) =>
+                    setDriverForm((prev) => ({ ...prev, lat, lng }))
+                  }
+                  heightClass="h-40"
                 />
               </div>
 
