@@ -16,7 +16,8 @@
     "build:shared": "node scripts/run-all.mjs build:shared",
     "build": "node scripts/run-all.mjs build",
     "start": "node apps/server/dist/index.js",
-    "test": "node scripts/run-all.mjs test"
+    "test": "node scripts/run-all.mjs test",
+    "deploy:railway": "npx.cmd --yes @railway/cli up --service carto --detach"
   },
   "devDependencies": {
     "concurrently": "^9.1.2",
