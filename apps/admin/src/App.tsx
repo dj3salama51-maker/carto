@@ -234,14 +234,20 @@ export default function App() {
   }, [token, loadAll]);
 
   useEffect(() => {
-    if (!adminUser || !token) return;
+    const adminId = adminUser?.id;
+    if (!adminId || !token) return;
     const socket = io(SOCKET_URL || window.location.origin, {
       auth: { token },
-      transports: ['websocket', 'polling'],
+      transports: ['polling', 'websocket'],
+      reconnection: true,
+      reconnectionAttempts: Infinity,
+      reconnectionDelay: 1000,
+      reconnectionDelayMax: 5000,
     });
 
     socket.on('connect', () => {
       socket.emit('join:admin');
+      loadAll();
     });
 
     socket.on('order:created', (order: Order) => {
@@ -292,7 +298,7 @@ export default function App() {
     return () => {
       socket.disconnect();
     };
-  }, [adminUser, token, loadAll, pushEvent]);
+  }, [adminUser?.id, token, loadAll, pushEvent]);
 
   const handleLogin = async (e?: React.FormEvent) => {
     e?.preventDefault();

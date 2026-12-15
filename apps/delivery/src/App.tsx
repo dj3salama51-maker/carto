@@ -85,6 +85,11 @@ export default function App() {
     }, 3200);
   }, []);
 
+  const langRef = useRef(lang);
+  langRef.current = lang;
+  const showToastRef = useRef(showToast);
+  showToastRef.current = showToast;
+
   const loadDriverWorkspace = useCallback(async () => {
     if (!token) return;
     try {
@@ -101,21 +106,45 @@ export default function App() {
     }
   }, [token]);
 
+  const loadDriverWorkspaceRef = useRef(loadDriverWorkspace);
+  loadDriverWorkspaceRef.current = loadDriverWorkspace;
+
   useEffect(() => {
     if (token) loadDriverWorkspace();
   }, [token, loadDriverWorkspace]);
 
   useEffect(() => {
-    if (!driver?.userId || !token) return;
+    if (!token) return;
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        loadDriverWorkspaceRef.current();
+      }
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    return () => {
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, [token]);
+
+  useEffect(() => {
+    const driverId = driver?.userId;
+    if (!driverId || !token) return;
 
     const socket = io(SOCKET_URL || window.location.origin, {
       auth: { token },
-      transports: ['websocket', 'polling'],
+      transports: ['polling', 'websocket'],
+      reconnection: true,
+      reconnectionAttempts: Infinity,
+      reconnectionDelay: 1000,
+      reconnectionDelayMax: 5000,
     });
     socketRef.current = socket;
 
     socket.on('connect', () => {
-      socket.emit('join:driver', driver.userId);
+      socket.emit('join:driver', driverId);
+      loadDriverWorkspaceRef.current();
     });
 
     const upsertOrder = (incoming: Order) => {
@@ -129,8 +158,8 @@ export default function App() {
     socket.on('order:assigned', (order: Order) => {
       upsertOrder(order);
       setCountdownSec(30);
-      showToast(
-        lang === 'ar'
+      showToastRef.current(
+        langRef.current === 'ar'
           ? `🔔 طلب جديد قريب منك (${order.id})!`
           : `🔔 New nearest-driver order (${order.id})!`
       );
@@ -147,9 +176,9 @@ export default function App() {
       setChatMessages((prev) =>
         prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]
       );
-      if (msg.senderId !== driver.userId) {
-        showToast(
-          lang === 'ar'
+      if (msg.senderId !== driverId) {
+        showToastRef.current(
+          langRef.current === 'ar'
             ? `💬 رسالة من العميل: ${msg.text.slice(0, 32)}`
             : `💬 Customer: ${msg.text.slice(0, 32)}`
         );
@@ -160,7 +189,7 @@ export default function App() {
       socket.disconnect();
       socketRef.current = null;
     };
-  }, [driver?.userId, token, lang, showToast]);
+  }, [driver?.userId, token]);
 
   const incomingOrder = useMemo(
     () => orders.find((o) => o.status === 'assigned') ?? null,

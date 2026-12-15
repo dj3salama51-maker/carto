@@ -181,6 +181,7 @@ describe('Carto End-to-End Pro API Lifecycle', () => {
   let customerToken = '';
   let driver1Token = '';
   let driver2Token = '';
+  let driver3Token = '';
   let adminToken = '';
 
   before(async () => {
@@ -205,6 +206,7 @@ describe('Carto End-to-End Pro API Lifecycle', () => {
     customerToken = await login('customer@carto.app');
     driver1Token = await login('driver1@carto.app');
     driver2Token = await login('driver2@carto.app');
+    driver3Token = await login('driver3@carto.app');
     adminToken = await login('admin@carto.app');
   });
 
@@ -745,5 +747,109 @@ describe('Carto End-to-End Pro API Lifecycle', () => {
     ).candidates;
     assert.equal(candidates[0].driverId, 'user-driver-2');
     assert.equal(candidates[0].gpsSource, 'live');
+  });
+
+  it('delivers all driver status transitions to connected customer via Socket.IO in real time', async () => {
+    // Reset active orders and make all drivers online & available in Zone 1
+    appCtx.db.exec("UPDATE orders SET status = 'delivered' WHERE status != 'delivered'");
+    appCtx.db.exec('UPDATE drivers SET is_available = 1, is_online = 1');
+
+    const receivedStatuses: string[] = [];
+    let targetOrderId = '';
+
+    const customerSocket = ioClient(baseUrl, {
+      auth: { token: customerToken },
+      transports: ['polling', 'websocket'],
+      reconnection: false,
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      customerSocket.on('connect', () => {
+        customerSocket.emit('join:customer', 'user-customer-1');
+        resolve();
+      });
+      customerSocket.on('connect_error', reject);
+    });
+
+    const allDeliveredPromise = new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(
+        () => reject(new Error(`Timed out waiting for statuses, got: ${receivedStatuses.join(',')}`)),
+        5000
+      );
+      customerSocket.on('order:updated', (updated: Order) => {
+        if (!targetOrderId || updated.id === targetOrderId) {
+          receivedStatuses.push(updated.status);
+          if (updated.status === 'delivered') {
+            clearTimeout(timeout);
+            resolve();
+          }
+        }
+      });
+    });
+
+    try {
+      // Customer creates order -> assigned to a free driver
+      const orderRes = await fetch(`${baseUrl}/api/orders`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${customerToken}`,
+        },
+        body: JSON.stringify({
+          storeId: 'store-nile-grill',
+          items: [{ productId: 'prod-1', quantity: 1 }],
+          deliveryAddress: 'وسط البلد، القاهرة',
+          deliveryLat: 30.0444,
+          deliveryLng: 31.2357,
+        }),
+      });
+      assert.equal(orderRes.status, 201);
+      const order = ((await orderRes.json()) as { order: Order }).order;
+      targetOrderId = order.id;
+      assert.ok(order.driverId);
+
+      // Identify which demo driver token corresponds to order.driverId
+      const tokenByDriverId: Record<string, string> = {
+        'user-driver-1': driver1Token,
+        'user-driver-2': driver2Token,
+        'user-driver-3': driver3Token,
+      };
+      const assignedToken = tokenByDriverId[order.driverId!];
+      assert.ok(assignedToken);
+
+      // Driver accepts order
+      const acceptRes = await fetch(`${baseUrl}/api/orders/${order.id}/respond`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${assignedToken}`,
+        },
+        body: JSON.stringify({ accept: true }),
+      });
+      assert.equal(acceptRes.status, 200);
+
+      // Driver advances through all remaining stages
+      for (const nextStatus of ['preparing', 'picked_up', 'on_the_way', 'delivered'] as const) {
+        const patchRes = await fetch(`${baseUrl}/api/orders/${order.id}/status`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${assignedToken}`,
+          },
+          body: JSON.stringify({ status: nextStatus }),
+        });
+        assert.equal(patchRes.status, 200);
+      }
+
+      await allDeliveredPromise;
+      for (const st of ['accepted', 'preparing', 'picked_up', 'on_the_way', 'delivered']) {
+        assert.ok(
+          receivedStatuses.includes(st),
+          `Expected customer socket to receive status "${st}", received: ${receivedStatuses.join(', ')}`
+        );
+      }
+    } finally {
+      customerSocket.close();
+    }
   });
 });

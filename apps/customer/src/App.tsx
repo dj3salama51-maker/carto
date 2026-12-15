@@ -17,6 +17,7 @@ import {
   Phone,
   Plus,
   Radar,
+  RefreshCw,
   RotateCcw,
   Search,
   Send,
@@ -262,6 +263,10 @@ export default function App() {
   const [savingPrefs, setSavingPrefs] = useState(false);
 
   const socketRef = useRef<Socket | null>(null);
+  const [socketConnected, setSocketConnected] = useState(false);
+  const prevOrderStatusRef = useRef<Record<string, OrderStatus>>({});
+  const selectedOrderIdRef = useRef<string | null>(selectedOrderId);
+  selectedOrderIdRef.current = selectedOrderId;
 
   useEffect(() => {
     document.documentElement.lang = lang;
@@ -273,6 +278,23 @@ export default function App() {
     setTimeout(() => {
       setToast((curr) => (curr === msg ? null : curr));
     }, 3200);
+  }, []);
+
+  const langRef = useRef(lang);
+  langRef.current = lang;
+  const showToastRef = useRef(showToast);
+  showToastRef.current = showToast;
+
+  const notifyOrderStatusChange = useCallback((incoming: Order) => {
+    const prev = prevOrderStatusRef.current[incoming.id];
+    prevOrderStatusRef.current[incoming.id] = incoming.status;
+    if (prev && prev !== incoming.status) {
+      const label =
+        langRef.current === 'ar'
+          ? ORDER_STATUS_LABELS[incoming.status].ar
+          : ORDER_STATUS_LABELS[incoming.status].en;
+      showToastRef.current(`🔄 ${incoming.id}: ${label}`);
+    }
   }, []);
 
   const loadCatalogAndRecs = useCallback(async () => {
@@ -372,17 +394,47 @@ export default function App() {
       }
       setPrefs(prefsRes.preferences);
       setSavedAddresses(addrRes.addresses);
+      for (const o of ordersRes.orders) {
+        if (!prevOrderStatusRef.current[o.id]) {
+          prevOrderStatusRef.current[o.id] = o.status;
+        }
+      }
       setOrders(ordersRes.orders);
       setFavorites(favRes.favorites);
-      if (ordersRes.orders.length > 0 && !selectedOrderId) {
-        setSelectedOrderId(ordersRes.orders[0].id);
+      if (ordersRes.orders.length > 0) {
+        setSelectedOrderId((curr) => curr ?? ordersRes.orders[0].id);
       }
     } catch {
       localStorage.removeItem('carto_customer_token');
       setToken(null);
       setUser(null);
     }
-  }, [token, selectedOrderId]);
+  }, [token]);
+
+  const refreshOrders = useCallback(async () => {
+    if (!token) return;
+    try {
+      const ordersRes = await apiRequest<{ orders: Order[] }>('/api/orders', {}, token);
+      for (const o of ordersRes.orders) {
+        notifyOrderStatusChange(o);
+      }
+      setOrders(ordersRes.orders);
+      setLiveDriverPos((prev) => {
+        const next = { ...prev };
+        for (const o of ordersRes.orders) {
+          if (o.driverId && o.driverLat != null && o.driverLng != null) {
+            next[o.driverId] = { lat: o.driverLat, lng: o.driverLng };
+          }
+        }
+        return next;
+      });
+    } catch {
+      // Ignore transient network failures during background sync
+    }
+  }, [token, notifyOrderStatusChange]);
+
+  const refreshOrdersRef = useRef(refreshOrders);
+  refreshOrdersRef.current = refreshOrders;
 
   useEffect(() => {
     if (token) loadUserWorkspace();
@@ -452,23 +504,48 @@ export default function App() {
 
   // Socket.IO Real-Time Connection
   useEffect(() => {
-    if (!user || !token) return;
+    const userId = user?.id;
+    if (!userId || !token) return;
     const socket = io(SOCKET_URL || window.location.origin, {
       auth: { token },
-      transports: ['websocket', 'polling'],
+      transports: ['polling', 'websocket'],
+      reconnection: true,
+      reconnectionAttempts: Infinity,
+      reconnectionDelay: 1000,
+      reconnectionDelayMax: 5000,
     });
     socketRef.current = socket;
 
     socket.on('connect', () => {
-      socket.emit('join:customer', user.id);
+      setSocketConnected(true);
+      socket.emit('join:customer', userId);
+      if (selectedOrderIdRef.current) {
+        socket.emit('join:order', selectedOrderIdRef.current);
+      }
+      refreshOrdersRef.current();
+    });
+
+    socket.on('disconnect', () => {
+      setSocketConnected(false);
+    });
+
+    socket.on('connect_error', () => {
+      setSocketConnected(false);
     });
 
     const upsertOrder = (incoming: Order) => {
+      notifyOrderStatusChange(incoming);
       setOrders((prev) => {
         const exists = prev.some((o) => o.id === incoming.id);
         if (exists) return prev.map((o) => (o.id === incoming.id ? incoming : o));
         return [incoming, ...prev];
       });
+      if (incoming.driverId && incoming.driverLat != null && incoming.driverLng != null) {
+        setLiveDriverPos((prev) => ({
+          ...prev,
+          [incoming.driverId!]: { lat: incoming.driverLat!, lng: incoming.driverLng! },
+        }));
+      }
     };
 
     socket.on('order:created', upsertOrder);
@@ -477,9 +554,9 @@ export default function App() {
       setLiveOrderMessages((prev) =>
         prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]
       );
-      if (msg.senderId !== user.id) {
-        showToast(
-          lang === 'ar'
+      if (msg.senderId !== userId) {
+        showToastRef.current(
+          langRef.current === 'ar'
             ? `💬 رسالة جديدة من ${msg.senderName}`
             : `💬 New message from ${msg.senderName}`
         );
@@ -487,15 +564,51 @@ export default function App() {
     });
 
     return () => {
+      setSocketConnected(false);
       socket.disconnect();
       socketRef.current = null;
     };
-  }, [user, token, lang, showToast]);
+  }, [user?.id, token, notifyOrderStatusChange]);
 
   const trackedOrder = useMemo(
     () => orders.find((o) => o.id === selectedOrderId) ?? orders[0] ?? null,
     [orders, selectedOrderId]
   );
+
+  useEffect(() => {
+    const socket = socketRef.current;
+    if (!socket || !socketConnected || !trackedOrder?.id) return;
+    socket.emit('join:order', trackedOrder.id);
+  }, [trackedOrder?.id, socketConnected]);
+
+  const hasActiveOrder = useMemo(
+    () => orders.some((o) => !['delivered', 'cancelled'].includes(o.status)),
+    [orders]
+  );
+
+  // Sync orders immediately when switching tabs / waking phone, and poll every 4s while an order is active
+  useEffect(() => {
+    if (!token) return;
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        refreshOrders();
+      }
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    return () => {
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, [token, refreshOrders]);
+
+  useEffect(() => {
+    if (!token || !hasActiveOrder) return;
+    const timer = setInterval(() => {
+      refreshOrders();
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [token, hasActiveOrder, refreshOrders]);
 
   useEffect(() => {
     const socket = socketRef.current;
@@ -849,6 +962,7 @@ export default function App() {
         },
         token
       );
+      prevOrderStatusRef.current[res.order.id] = res.order.status;
       setOrders((prev) => [res.order, ...prev]);
       setSelectedOrderId(res.order.id);
       setCartItems([]);
@@ -858,7 +972,7 @@ export default function App() {
       setOrderNotes('');
       setAiAssistedOrder(false);
       setTab('orders');
-      loadUserWorkspace();
+      refreshOrders();
       showToast(
         lang === 'ar'
           ? `تم إرسال الطلب ${res.order.id} وتعيين أقرب دليفري!`
@@ -1255,6 +1369,42 @@ export default function App() {
           </div>
         </div>
       </header>
+
+      {/* Persistent Active Order Live Status Banner */}
+      {(() => {
+        const activeBannerOrder = orders.find(
+          (o) => !['delivered', 'cancelled'].includes(o.status)
+        );
+        if (!activeBannerOrder || tab === 'orders') return null;
+        return (
+          <div className="bg-slate-900 text-white border-b border-slate-800">
+            <div className="max-w-6xl mx-auto px-4 py-2 flex items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                <span className="font-extrabold truncate">
+                  {lang === 'ar'
+                    ? activeBannerOrder.storeNameAr
+                    : activeBannerOrder.storeNameEn}
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-extrabold shrink-0">
+                  {lang === 'ar'
+                    ? ORDER_STATUS_LABELS[activeBannerOrder.status].ar
+                    : ORDER_STATUS_LABELS[activeBannerOrder.status].en}
+                </span>
+              </div>
+              <button
+                onClick={() => {
+                  setSelectedOrderId(activeBannerOrder.id);
+                  setTab('orders');
+                }}
+                className="px-3 py-1 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-extrabold shrink-0"
+              >
+                {lang === 'ar' ? 'تتبع الآن' : 'Track Live'}
+              </button>
+            </div>
+          </div>
+        );
+      })()}
 
       <main className="max-w-6xl mx-auto px-4 py-5 space-y-6">
         {tab === 'home' && (
@@ -2000,12 +2150,34 @@ export default function App() {
                             : trackedOrder.storeNameEn}
                         </h3>
                       </div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`px-2.5 py-1 rounded-full text-[10px] font-extrabold ${
+                            socketConnected
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              : 'bg-amber-50 text-amber-700 border border-amber-200'
+                          }`}
+                        >
+                          {socketConnected
+                            ? lang === 'ar'
+                              ? '🟢 تحديث مباشر'
+                              : '🟢 Live Sync'
+                            : lang === 'ar'
+                            ? '🟡 مزامنة تلقائية'
+                            : '🟡 Auto Sync'}
+                        </span>
                         <span className="px-3 py-1 rounded-full bg-teal-50 text-teal-800 text-xs font-extrabold">
                           {lang === 'ar'
                             ? ORDER_STATUS_LABELS[trackedOrder.status].ar
                             : ORDER_STATUS_LABELS[trackedOrder.status].en}
                         </span>
+                        <button
+                          onClick={refreshOrders}
+                          title={lang === 'ar' ? 'تحديث الحالة الآن' : 'Refresh status'}
+                          className="p-1.5 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                        </button>
                         <button
                           onClick={() => handleReorder(trackedOrder)}
                           className="px-3 py-1 rounded-full bg-slate-100 hover:bg-slate-200 text-xs font-bold flex items-center gap-1"
