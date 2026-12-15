@@ -10,7 +10,6 @@ import {
 } from 'lucide-react';
 import type {
   AIChatResponse,
-  AvailableAIModelOption,
   LanguageCode,
   Product,
   Store,
@@ -21,8 +20,6 @@ interface RobotMessage {
   id: string;
   role: 'user' | 'assistant';
   text: string;
-  provider?: AIChatResponse['provider'];
-  usedKeyLabel?: string;
   suggestions?: AIChatResponse['suggestedProducts'];
   bundle?: AIChatResponse['quickCartBundle'];
 }
@@ -94,32 +91,6 @@ function RobotSvgMascot({ className = 'w-8 h-8' }: { className?: string }) {
   );
 }
 
-const PROVIDER_BADGE: Record<
-  AIChatResponse['provider'],
-  { ar: string; en: string; cls: string }
-> = {
-  gemini: {
-    ar: 'Gemini AI',
-    en: 'Gemini AI',
-    cls: 'bg-sky-500/20 text-sky-200 border-sky-400/30',
-  },
-  groq: {
-    ar: 'Groq AI',
-    en: 'Groq AI',
-    cls: 'bg-orange-500/20 text-orange-200 border-orange-400/30',
-  },
-  openai: {
-    ar: 'OpenAI',
-    en: 'OpenAI',
-    cls: 'bg-emerald-500/20 text-emerald-200 border-emerald-400/30',
-  },
-  local: {
-    ar: 'Carto Smart AI',
-    en: 'Carto Smart AI',
-    cls: 'bg-violet-500/25 text-violet-200 border-violet-400/30',
-  },
-};
-
 export function FloatingAIRobot({
   lang,
   token,
@@ -133,8 +104,6 @@ export function FloatingAIRobot({
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [addedIds, setAddedIds] = useState<Record<string, boolean>>({});
-  const [availableModels, setAvailableModels] = useState<AvailableAIModelOption[]>([]);
-  const [selectedModelId, setSelectedModelId] = useState<string>('auto');
   const [messages, setMessages] = useState<RobotMessage[]>([
     {
       id: 'welcome',
@@ -153,17 +122,6 @@ export function FloatingAIRobot({
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
   }, [open, messages]);
-
-  useEffect(() => {
-    if (!open || !token) return;
-    apiRequest<{ models: AvailableAIModelOption[] }>('/api/ai/models', {}, token)
-      .then((res) => {
-        if (res.models?.length) {
-          setAvailableModels(res.models);
-        }
-      })
-      .catch(() => {});
-  }, [open, token]);
 
   const sendPrompt = async (customText?: string) => {
     const query = (customText ?? input).trim();
@@ -188,7 +146,6 @@ export function FloatingAIRobot({
             lat,
             lng,
             lang,
-            preferredKeyId: selectedModelId,
           }),
         },
         token
@@ -199,8 +156,6 @@ export function FloatingAIRobot({
           id: `a-${Date.now()}`,
           role: 'assistant',
           text: res.reply,
-          provider: res.provider,
-          usedKeyLabel: res.usedKeyLabel,
           suggestions: res.suggestedProducts,
           bundle: res.quickCartBundle,
         },
@@ -284,40 +239,6 @@ export function FloatingAIRobot({
             </button>
           </div>
 
-          {/* Available AI Model Selector */}
-          <div className="px-3.5 py-2 bg-slate-900 text-white border-b border-slate-800 flex items-center justify-between gap-2 text-[11px]">
-            <span className="text-slate-300 font-bold shrink-0">
-              {lang === 'ar' ? 'الموديل:' : 'Model:'}
-            </span>
-            <select
-              value={selectedModelId}
-              onChange={(e) => setSelectedModelId(e.target.value)}
-              className="flex-1 min-w-0 px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-teal-200 font-bold focus:outline-none focus:ring-1 focus:ring-teal-400"
-            >
-              {availableModels.length === 0 ? (
-                <option value="auto">
-                  {lang === 'ar' ? '🤖 تلقائي (أفضل متاح)' : '🤖 Auto (Best Available)'}
-                </option>
-              ) : (
-                availableModels.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.provider === 'auto'
-                      ? lang === 'ar'
-                        ? '⚡ تلقائي (توزيع ذكي بين المفاتيح)'
-                        : '⚡ Auto Smart Load Balancer'
-                      : m.provider === 'local'
-                      ? lang === 'ar'
-                        ? '🧠 محرك كارتو المحلي (سريع ومجاني)'
-                        : '🧠 Carto Local Smart AI'
-                      : `${m.provider.toUpperCase()} • ${m.model} (${m.label})${
-                          m.inCooldown ? ' [Cooldown]' : ''
-                        }`}
-                  </option>
-                ))
-              )}
-            </select>
-          </div>
-
           {/* Messages */}
           <div
             ref={scrollRef}
@@ -337,25 +258,6 @@ export function FloatingAIRobot({
                       : 'bg-white text-slate-800 border border-slate-200 rounded-bs-sm'
                   }`}
                 >
-                  {msg.role === 'assistant' && msg.provider && (
-                    <div className="flex items-center gap-1.5 mb-1.5">
-                      <span
-                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full border bg-slate-900 ${
-                          PROVIDER_BADGE[msg.provider].cls
-                        }`}
-                      >
-                        {lang === 'ar'
-                          ? PROVIDER_BADGE[msg.provider].ar
-                          : PROVIDER_BADGE[msg.provider].en}
-                      </span>
-                      {msg.usedKeyLabel && (
-                        <span className="text-[10px] text-slate-400">
-                          ({msg.usedKeyLabel})
-                        </span>
-                      )}
-                    </div>
-                  )}
-
                   <p className="whitespace-pre-line">{msg.text}</p>
 
                   {/* 1-Click Complete Order Bundle */}

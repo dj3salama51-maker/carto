@@ -46,7 +46,6 @@ import {
   type AIChatResponse,
   type AIRecommendation,
   type AppNotification,
-  type AvailableAIModelOption,
   type DeliveryZone,
   type DriverMatchCandidate,
   type GeocodeResult,
@@ -282,8 +281,6 @@ export default function App() {
   const [aiMessages, setAiMessages] = useState<ChatMessage[]>([]);
   const [aiInput, setAiInput] = useState('');
   const [aiSending, setAiSending] = useState(false);
-  const [availableAiModels, setAvailableAiModels] = useState<AvailableAIModelOption[]>([]);
-  const [selectedAiModel, setSelectedAiModel] = useState<string>('auto');
 
   // Orders, Live Tracking, In-Order Chat & Ratings
   const [orders, setOrders] = useState<Order[]>([]);
@@ -409,7 +406,7 @@ export default function App() {
   const loadUserWorkspace = useCallback(async () => {
     if (!token) return;
     try {
-      const [meRes, prefsRes, addrRes, ordersRes, favRes, walletRes, notifRes, payCfgRes, topupReqRes, aiModelsRes] =
+      const [meRes, prefsRes, addrRes, ordersRes, favRes, walletRes, notifRes, payCfgRes, topupReqRes] =
         await Promise.all([
           apiRequest<{ user: UserProfile }>('/api/auth/me', {}, token),
           apiRequest<{ preferences: UserPreferences }>('/api/preferences', {}, token),
@@ -434,17 +431,11 @@ export default function App() {
             {},
             token
           ).catch(() => ({ requests: [] })),
-          apiRequest<{ models: AvailableAIModelOption[] }>(
-            '/api/ai/models',
-            {},
-            token
-          ).catch(() => ({ models: [] })),
         ]);
       setUser(meRes.user);
       if (walletRes.wallet) setWallet(walletRes.wallet);
       if (payCfgRes.config) setPaymentConfig(payCfgRes.config);
       setTopupRequests(topupReqRes.requests);
-      if (aiModelsRes.models?.length) setAvailableAiModels(aiModelsRes.models);
       setNotifications(notifRes.notifications);
       setUnreadNotifs(notifRes.unreadCount);
       if (
@@ -893,13 +884,7 @@ export default function App() {
         '/api/ai/chat',
         {
           method: 'POST',
-          body: JSON.stringify({
-            message,
-            lat: gps.lat,
-            lng: gps.lng,
-            lang,
-            preferredKeyId: selectedAiModel,
-          }),
+          body: JSON.stringify({ message, lat: gps.lat, lng: gps.lng, lang }),
         },
         token
       );
@@ -1972,50 +1957,17 @@ export default function App() {
         {tab === 'ai' && (
           <section className="max-w-3xl mx-auto space-y-4">
             <div className="bg-gradient-to-r from-slate-900 to-teal-900 text-white rounded-3xl p-5 shadow-lg space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <div className="w-11 h-11 rounded-2xl bg-white/15 flex items-center justify-center">
-                    <Bot className="w-6 h-6 text-emerald-300" />
-                  </div>
-                  <div>
-                    <h2 className="font-extrabold text-lg">{t.aiAssistantTitle}</h2>
-                    <p className="text-xs text-teal-100">
-                      {lang === 'ar'
-                        ? 'يفهم طلبك بالعربية أو الإنجليزية ويرشح أفضل باقة قريبة تناسب تفضيلاتك'
-                        : 'Understands Arabic/English and builds smart bundles near your GPS'}
-                    </p>
-                  </div>
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-white/15 flex items-center justify-center">
+                  <Bot className="w-6 h-6 text-emerald-300" />
                 </div>
-
-                <div className="flex items-center gap-2 bg-white/10 px-3 py-1.5 rounded-xl border border-white/15">
-                  <span className="text-[11px] font-bold text-teal-200 shrink-0">
-                    {lang === 'ar' ? 'الموديل:' : 'Model:'}
-                  </span>
-                  <select
-                    value={selectedAiModel}
-                    onChange={(e) => setSelectedAiModel(e.target.value)}
-                    className="bg-slate-900/90 text-white text-xs font-bold px-2.5 py-1 rounded-lg border border-white/20 focus:outline-none max-w-[210px]"
-                  >
-                    {availableAiModels.length === 0 ? (
-                      <option value="auto">
-                        {lang === 'ar' ? '⚡ تلقائي' : '⚡ Auto'}
-                      </option>
-                    ) : (
-                      availableAiModels.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.provider === 'auto'
-                            ? lang === 'ar'
-                              ? '⚡ تلقائي (توزيع ذكي)'
-                              : '⚡ Auto Load Balancer'
-                            : m.provider === 'local'
-                            ? lang === 'ar'
-                              ? '🧠 محرك كارتو المحلي'
-                              : '🧠 Carto Local AI'
-                            : `${m.provider.toUpperCase()} • ${m.model} (${m.label})`}
-                        </option>
-                      ))
-                    )}
-                  </select>
+                <div>
+                  <h2 className="font-extrabold text-lg">{t.aiAssistantTitle}</h2>
+                  <p className="text-xs text-teal-100">
+                    {lang === 'ar'
+                      ? 'يفهم طلبك بالعربية أو الإنجليزية ويرشح أفضل باقة قريبة تناسب تفضيلاتك'
+                      : 'Understands Arabic/English and builds smart bundles near your GPS'}
+                  </p>
                 </div>
               </div>
               <div className="flex flex-wrap gap-2">
