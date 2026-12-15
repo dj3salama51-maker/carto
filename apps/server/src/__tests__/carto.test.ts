@@ -1793,4 +1793,71 @@ describe('Carto Production Readiness & Multi-API AI Pool', () => {
       headers: { Authorization: `Bearer ${freshAdminToken}` },
     });
   });
+
+  it('exports and restores full database backups cleanly and reports persistence status', async () => {
+    const adminLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: config.adminEmail,
+        password: 'NewAdminPass!2026',
+      }),
+    });
+    const freshAdminToken = ((await adminLogin.json()) as { token: string }).token;
+
+    const healthJson = (await (await fetch(`${baseUrl}/api/health`)).json()) as {
+      persistence?: { mode: string };
+    };
+    assert.ok(healthJson.persistence?.mode);
+
+    const backupRes = await fetch(`${baseUrl}/api/admin/backup`, {
+      headers: { Authorization: `Bearer ${freshAdminToken}` },
+    });
+    assert.equal(backupRes.status, 200);
+    const backup = (await backupRes.json()) as {
+      version: number;
+      tables: Record<string, Array<Record<string, unknown>>>;
+    };
+    assert.equal(backup.version, 1);
+    assert.ok(Array.isArray(backup.tables.stores));
+    const originalStoreCount = backup.tables.stores.length;
+    assert.ok(originalStoreCount > 0);
+
+    // Create an extra temporary store, then restore the prior snapshot -> extra store must disappear
+    const extraStoreRes = await fetch(`${baseUrl}/api/admin/stores`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${freshAdminToken}`,
+      },
+      body: JSON.stringify({
+        nameAr: 'متجر مؤقت قبل الاستعادة',
+        nameEn: 'Temp Before Restore',
+        category: 'general',
+        lat: 30.05,
+        lng: 31.24,
+        addressAr: 'القاهرة',
+        addressEn: 'Cairo',
+      }),
+    });
+    assert.equal(extraStoreRes.status, 201);
+
+    const restoreRes = await fetch(`${baseUrl}/api/admin/restore`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${freshAdminToken}`,
+      },
+      body: JSON.stringify(backup),
+    });
+    assert.equal(restoreRes.status, 200);
+    const restoreJson = (await restoreRes.json()) as { ok: boolean; restoredRows: number };
+    assert.equal(restoreJson.ok, true);
+    assert.ok(restoreJson.restoredRows > 0);
+
+    const storesAfterRestore = (await (await fetch(`${baseUrl}/api/stores`)).json()) as {
+      stores: Store[];
+    };
+    assert.equal(storesAfterRestore.stores.length, originalStoreCount);
+  });
 });

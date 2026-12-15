@@ -11,7 +11,13 @@ import type {
   SystemMetrics,
 } from '@carto/shared';
 import { hashPassword, requireAuth, requireRole } from '../../core/auth.js';
+import {
+  exportDatabaseBackup,
+  restoreDatabaseBackup,
+  type CartoBackupPayload,
+} from '../../core/db/backup.js';
 import type { CartoDb } from '../../core/db/database.js';
+import type { SnapshotSyncManager } from '../../core/db/pgSync.js';
 import { purgeDemoData } from '../../core/db/seed.js';
 import type { EventBus } from '../../core/events.js';
 import type { AIService } from '../ai/ai.service.js';
@@ -101,7 +107,8 @@ export function createAdminRouter(
   aiService: AIService,
   io: SocketIOServer,
   geoService: GeoService,
-  events: EventBus
+  events: EventBus,
+  snapshotManager?: SnapshotSyncManager
 ): Router {
   const router = Router();
 
@@ -210,6 +217,7 @@ export function createAdminRouter(
         pendingPayouts,
         pendingTopups,
         phase: 4,
+        persistence: snapshotManager?.getStatus(),
       };
 
       res.json({ metrics });
@@ -982,6 +990,52 @@ export function createAdminRouter(
     (_req, res) => {
       const result = purgeDemoData(db);
       res.json({ ok: true, ...result });
+    }
+  );
+
+  // ==================== DATABASE BACKUP, RESTORE & SYNC ====================
+
+  router.get(
+    '/admin/backup',
+    requireAuth,
+    requireRole('admin'),
+    (_req, res) => {
+      const backup = exportDatabaseBackup(db);
+      const stamp = new Date().toISOString().slice(0, 10);
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="carto-backup-${stamp}.json"`
+      );
+      res.json(backup);
+    }
+  );
+
+  router.post(
+    '/admin/backup/sync',
+    requireAuth,
+    requireRole('admin'),
+    async (_req, res) => {
+      if (!snapshotManager) {
+        res.status(400).json({ error: 'Snapshot manager unavailable' });
+        return;
+      }
+      const synced = await snapshotManager.flushNow();
+      res.json({ ok: synced, persistence: snapshotManager.getStatus() });
+    }
+  );
+
+  router.post(
+    '/admin/restore',
+    requireAuth,
+    requireRole('admin'),
+    async (req, res) => {
+      try {
+        const result = restoreDatabaseBackup(db, req.body as CartoBackupPayload);
+        await snapshotManager?.flushNow().catch(() => {});
+        res.json({ ok: true, ...result });
+      } catch (err) {
+        res.status(400).json({ error: (err as Error).message });
+      }
     }
   );
 

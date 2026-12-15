@@ -427,6 +427,13 @@ export interface AIChatResponse {
   } | null;
 }
 
+export interface PersistenceStatus {
+  mode: 'postgres-sync' | 'volume' | 'ephemeral';
+  isPersistent: boolean;
+  dbPath: string;
+  lastSyncedAt: string | null;
+}
+
 export interface SystemMetrics {
   totalOrders: number;
   activeOrders: number;
@@ -449,6 +456,7 @@ export interface SystemMetrics {
   pendingTopups?: number;
   activeAiKeys?: number;
   phase?: number;
+  persistence?: PersistenceStatus;
 }
 
 export interface DeliveryZone {

@@ -21,7 +21,7 @@ RUN npm run build
 
 ENV NODE_ENV=production
 ENV PORT=4000
-ENV DB_PATH=/tmp/carto.db
+ENV DB_PATH=/app/data/carto.db
 ENV AI_PROVIDER=local
 ENV CORS_ORIGIN=*
 

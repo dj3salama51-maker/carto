@@ -6,6 +6,7 @@ import cors from 'cors';
 import express from 'express';
 import { config } from './core/config.js';
 import { createDatabase } from './core/db/database.js';
+import { createSnapshotSyncManager } from './core/db/pgSync.js';
 import { seedDatabase } from './core/db/seed.js';
 import { EventBus } from './core/events.js';
 import { createRateLimiter } from './core/rateLimit.js';
@@ -34,6 +35,8 @@ import { attachSocketServer } from './realtime/socket.js';
 export interface CreateAppOptions {
   dbPath?: string;
   seedDemo?: boolean;
+  initialSyncedAt?: string | null;
+  databaseUrl?: string;
 }
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
@@ -77,8 +80,16 @@ function mountSpaApp(
 
 export function createApp(options?: CreateAppOptions) {
   const seedDemo = options?.seedDemo ?? config.seedDemoData;
-  const db = createDatabase(options?.dbPath ?? config.dbPath);
+  const resolvedDbPath = options?.dbPath ?? config.dbPath;
+  const db = createDatabase(resolvedDbPath);
   seedDatabase(db, { seedDemo });
+
+  const snapshotManager = createSnapshotSyncManager(
+    db,
+    resolvedDbPath,
+    options?.databaseUrl ?? config.databaseUrl,
+    options?.initialSyncedAt ?? null
+  );
 
   const events = new EventBus();
   const app = express();
@@ -91,7 +102,18 @@ export function createApp(options?: CreateAppOptions) {
     next();
   });
   app.use(cors({ origin: config.corsOrigin }));
+  app.use('/api/admin/restore', express.json({ limit: '15mb' }));
   app.use(express.json({ limit: '1mb' }));
+  app.use('/api', (req, res, next) => {
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+      res.on('finish', () => {
+        if (res.statusCode < 400) {
+          snapshotManager.scheduleSync();
+        }
+      });
+    }
+    next();
+  });
   app.use('/api', createRateLimiter({ windowMs: 60_000, maxRequests: 600, keyPrefix: 'api' }));
 
   const geoService = new GeoService(db, events);
@@ -127,6 +149,7 @@ export function createApp(options?: CreateAppOptions) {
         'spatial-index',
       ],
       ai: aiService.getStatus(),
+      persistence: snapshotManager.getStatus(),
       timestamp: new Date().toISOString(),
     });
   });
@@ -145,7 +168,7 @@ export function createApp(options?: CreateAppOptions) {
   app.use('/api', createOrdersRouter(ordersService));
   app.use('/api', createMerchantRouter(db, ordersService));
   app.use('/api', createAIRouter(aiService));
-  app.use('/api', createAdminRouter(db, aiService, io, geoService, events));
+  app.use('/api', createAdminRouter(db, aiService, io, geoService, events, snapshotManager));
 
   // Ensure unknown API endpoints always return JSON 404 rather than SPA HTML
   app.use('/api', (_req, res) => {
@@ -173,6 +196,8 @@ export function createApp(options?: CreateAppOptions) {
   );
 
   const close = async () => {
+    await snapshotManager.flushNow().catch(() => {});
+    snapshotManager.dispose();
     await new Promise<void>((resolve) => {
       io.close(() => {
         if (httpServer.listening) {
@@ -182,6 +207,11 @@ export function createApp(options?: CreateAppOptions) {
         }
       });
     });
+    try {
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    } catch {
+      // ignore if memory or closed
+    }
     db.close();
   };
 

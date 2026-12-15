@@ -4,11 +4,124 @@
 @tailwind components;
 @tailwind utilities;
 
+html,
 body {
   font-family: 'Cairo', system-ui, -apple-system, sans-serif;
+  overflow-x: hidden;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .leaflet-container {
   font-family: 'Cairo', system-ui, sans-serif;
   z-index: 10;
+}
+
+/* Smooth touch scrollbars hidden on horizontal mobile carousels */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.pb-safe {
+  padding-bottom: max(0.35rem, env(safe-area-inset-bottom));
+}
+
+/* 3D Perspective & Depth Cards */
+.carto-perspective {
+  perspective: 1100px;
+}
+
+.carto-3d-card {
+  transform-style: preserve-3d;
+  box-shadow:
+    0 14px 28px -12px rgba(17, 24, 52, 0.16),
+    0 4px 12px -4px rgba(124, 58, 237, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.28s ease;
+}
+
+.carto-3d-card:hover {
+  transform: translateY(-4px) rotateX(1.5deg);
+  box-shadow:
+    0 22px 38px -14px rgba(17, 24, 52, 0.24),
+    0 8px 20px -6px rgba(124, 58, 237, 0.16);
+}
+
+.carto-3d-card:active {
+  transform: scale(0.985) translateY(0);
+}
+
+.carto-3d-pill {
+  box-shadow:
+    0 6px 0 -2px rgba(17, 24, 52, 0.22),
+    0 10px 20px -6px rgba(17, 24, 52, 0.18);
+  transition: transform 0.18s ease, box-shadow 0.18s ease;
+}
+
+.carto-3d-pill:active {
+  transform: translateY(2px);
+  box-shadow:
+    0 2px 0 -1px rgba(17, 24, 52, 0.22),
+    0 4px 10px -4px rgba(17, 24, 52, 0.15);
+}
+
+/* Keyframes for 3D floating & dynamic icons */
+@keyframes cartoFloat3D {
+  0%,
+  100% {
+    transform: translateY(0px) rotate(-1.5deg) scale(1);
+  }
+  50% {
+    transform: translateY(-8px) rotate(2deg) scale(1.03);
+  }
+}
+
+@keyframes cartoDriftSlow {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(8px, -6px, 0) scale(1.06);
+  }
+}
+
+@keyframes cartoShimmer {
+  0% {
+    transform: translateX(-140%) skewX(-18deg);
+  }
+  100% {
+    transform: translateX(240%) skewX(-18deg);
+  }
+}
+
+@keyframes cartoIconPop {
+  0% {
+    transform: scale(0.88);
+  }
+  55% {
+    transform: scale(1.14);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.animate-carto-float {
+  animation: cartoFloat3D 4.2s ease-in-out infinite;
+}
+
+.animate-carto-drift {
+  animation: cartoDriftSlow 6.5s ease-in-out infinite;
+}
+
+.animate-carto-shimmer {
+  animation: cartoShimmer 3.6s ease-in-out infinite;
+}
+
+.animate-carto-pop {
+  animation: cartoIconPop 0.35s cubic-bezier(0.22, 1, 0.36, 1);
 }

@@ -75,6 +75,7 @@ import {
 import { CartoMap, type MapMarker } from './components/CartoMap';
 import { FloatingAIRobot } from './components/FloatingAIRobot';
 import { InstaPayPayCard } from './components/InstaPayPayCard';
+import { MobileHeroSlider } from './components/MobileHeroSlider';
 import { OrderChatDrawer } from './components/OrderChatDrawer';
 import { getText } from './i18n';
 
@@ -1456,61 +1457,153 @@ export default function App() {
     .join(' • ');
 
   return (
-    <div className="min-h-screen bg-slate-50 pb-24">
+    <div className="min-h-screen bg-gradient-to-b from-slate-100 via-slate-50 to-slate-100 pb-28 md:pb-12">
       {/* Toast */}
       {toast && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[60] bg-slate-900 text-white px-5 py-3 rounded-2xl shadow-2xl text-xs sm:text-sm font-bold flex items-center gap-2 border border-slate-700">
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[60] bg-[#111834]/95 backdrop-blur-md text-white px-5 py-3 rounded-2xl shadow-2xl text-xs sm:text-sm font-bold flex items-center gap-2 border border-violet-400/30 animate-carto-pop max-w-[92vw]">
           <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span>{toast}</span>
+          <span className="truncate">{toast}</span>
         </div>
       )}
 
-      {/* Pro Glass Sticky Top Bar */}
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-lg border-b border-violet-100 shadow-sm">
-        <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <img
-              src={`${import.meta.env.BASE_URL}logo.webp`}
-              alt="Carto"
-              className="w-11 h-11 rounded-2xl bg-white p-0.5 object-contain shadow-sm border border-violet-100 shrink-0"
-            />
-            <button
-              onClick={() => setGpsModalOpen(true)}
-              className="text-start min-w-0 hover:bg-slate-100 rounded-2xl px-2.5 py-1.5 transition group"
-            >
-              <div className="text-[11px] text-teal-700 font-bold flex items-center gap-1.5">
-                <MapPin className="w-3.5 h-3.5" />
-                <span>
-                  {t.currentLocation} ({gps.label || (lang === 'ar' ? 'موقعي' : 'Pin')})
-                </span>
-                <span
-                  className={`px-1.5 py-0.5 rounded-md text-[9px] font-extrabold ${
-                    gpsMode === 'live'
-                      ? 'bg-emerald-100 text-emerald-800'
+      {/* Pro 3D Glass Sticky Top Bar */}
+      <header className="sticky top-0 z-30 bg-white/90 backdrop-blur-xl border-b border-violet-100/80 shadow-[0_8px_24px_-12px_rgba(17,24,52,0.16)]">
+        <div className="max-w-6xl mx-auto px-3 sm:px-4 py-2.5 space-y-2 md:space-y-0 md:flex md:items-center md:justify-between md:gap-3">
+          {/* Top Row: Brand + Quick Actions */}
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-gradient-to-br from-[#111834] to-violet-700 p-0.5 shadow-md shrink-0">
+                <img
+                  src={`${import.meta.env.BASE_URL}logo.webp`}
+                  alt="Carto"
+                  className="w-full h-full rounded-[14px] bg-white p-0.5 object-contain"
+                />
+              </div>
+              <div className="md:hidden min-w-0">
+                <div className="font-extrabold text-sm text-[#111834] leading-tight">
+                  Carto <span className="text-violet-600">كارتو</span>
+                </div>
+                <div className="text-[10px] font-bold text-emerald-600 flex items-center gap-1">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping" />
+                  <span>
+                    {onlineDriversCount}{' '}
+                    {lang === 'ar' ? 'كابتن قريب' : 'live riders'}
+                  </span>
+                </div>
+              </div>
+
+              {/* Desktop Location Trigger */}
+              <button
+                onClick={() => setGpsModalOpen(true)}
+                className="hidden md:block text-start min-w-0 hover:bg-slate-100 rounded-2xl px-2.5 py-1.5 transition group"
+              >
+                <div className="text-[11px] text-teal-700 font-bold flex items-center gap-1.5">
+                  <MapPin className="w-3.5 h-3.5 animate-bounce" style={{ animationDuration: '2.6s' }} />
+                  <span>
+                    {t.currentLocation} ({gps.label || (lang === 'ar' ? 'موقعي' : 'Pin')})
+                  </span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded-md text-[9px] font-extrabold ${
+                      gpsMode === 'live'
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : gpsMode === 'manual'
+                        ? 'bg-indigo-100 text-indigo-800'
+                        : 'bg-amber-100 text-amber-800'
+                    }`}
+                  >
+                    {gpsMode === 'live'
+                      ? lang === 'ar'
+                        ? 'GPS تلقائي'
+                        : 'Auto GPS'
                       : gpsMode === 'manual'
-                      ? 'bg-indigo-100 text-indigo-800'
-                      : 'bg-amber-100 text-amber-800'
-                  }`}
+                      ? lang === 'ar'
+                        ? 'محدد'
+                        : 'Pinned'
+                      : lang === 'ar'
+                      ? 'آخر موقع'
+                      : 'Saved'}
+                  </span>
+                  <ChevronDown className="w-3.5 h-3.5 group-hover:translate-y-0.5 transition" />
+                </div>
+                <div className="text-sm font-extrabold text-slate-900 truncate max-w-md">
+                  {addressSummaryLine}
+                </div>
+              </button>
+            </div>
+
+            {/* Mobile Right Actions (Compact, Never Overflowing) */}
+            <div className="flex md:hidden items-center gap-1.5 shrink-0">
+              <button
+                onClick={() => setWalletModalOpen(true)}
+                className="px-2.5 py-1.5 rounded-xl bg-gradient-to-r from-violet-50 to-purple-50 text-violet-800 border border-violet-200 text-[11px] font-extrabold flex items-center gap-1 shadow-sm active:scale-95 transition"
+              >
+                <Wallet className="w-3.5 h-3.5 text-violet-600" />
+                <span>{wallet ? `${wallet.balance}` : '...'}</span>
+              </button>
+
+              <div className="relative">
+                <button
+                  onClick={() => {
+                    const next = !notifOpen;
+                    setNotifOpen(next);
+                    if (next && unreadNotifs > 0) handleMarkNotificationsRead();
+                  }}
+                  className="relative p-2 rounded-xl bg-slate-100 text-slate-700 active:scale-95 transition"
+                  title={lang === 'ar' ? 'الإشعارات' : 'Notifications'}
                 >
-                  {gpsMode === 'live'
-                    ? lang === 'ar'
-                      ? 'GPS تلقائي'
-                      : 'Auto GPS'
-                    : gpsMode === 'manual'
-                    ? lang === 'ar'
-                      ? 'محدد'
-                      : 'Pinned'
-                    : lang === 'ar'
-                    ? 'آخر موقع'
-                    : 'Saved'}
-                </span>
-                <ChevronDown className="w-3.5 h-3.5 group-hover:translate-y-0.5 transition" />
+                  <Bell className="w-4 h-4" />
+                  {unreadNotifs > 0 && (
+                    <span className="absolute -top-1 -end-1 w-4 h-4 rounded-full bg-violet-600 text-white text-[10px] font-extrabold flex items-center justify-center animate-bounce">
+                      {unreadNotifs > 9 ? '9+' : unreadNotifs}
+                    </span>
+                  )}
+                </button>
               </div>
-              <div className="text-xs sm:text-sm font-extrabold text-slate-900 truncate max-w-[200px] sm:max-w-md">
-                {addressSummaryLine}
-              </div>
-            </button>
+
+              <InstallAppButton lang={lang} variant="header" />
+
+              <button
+                onClick={() => setLang(lang === 'ar' ? 'en' : 'ar')}
+                className="px-2 py-1.5 rounded-xl bg-slate-100 text-[11px] font-extrabold active:scale-95 transition"
+              >
+                {lang === 'ar' ? 'EN' : 'AR'}
+              </button>
+            </div>
           </div>
+
+          {/* Mobile 2nd Row: Full-width Elevated 3D Address Selector */}
+          <button
+            onClick={() => setGpsModalOpen(true)}
+            className="md:hidden w-full flex items-center justify-between gap-2 px-3 py-2 rounded-2xl bg-slate-100/90 hover:bg-slate-200/70 border border-slate-200/90 shadow-inner transition active:scale-[0.99]"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-7 h-7 rounded-xl bg-teal-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+                <MapPin className="w-3.5 h-3.5 animate-pulse" />
+              </span>
+              <div className="text-start min-w-0">
+                <div className="text-[10px] text-teal-700 font-extrabold flex items-center gap-1">
+                  <span>{gps.label || (lang === 'ar' ? 'توصيل إلى' : 'Deliver to')}</span>
+                  <span className="px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 text-[9px]">
+                    {gpsMode === 'live'
+                      ? lang === 'ar'
+                        ? 'GPS تلقائي'
+                        : 'Auto GPS'
+                      : gpsMode === 'manual'
+                      ? lang === 'ar'
+                        ? 'محدد'
+                        : 'Pinned'
+                      : lang === 'ar'
+                      ? 'محفوظ'
+                      : 'Saved'}
+                  </span>
+                </div>
+                <div className="text-xs font-extrabold text-slate-900 truncate">
+                  {addressSummaryLine}
+                </div>
+              </div>
+            </div>
+            <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
+          </button>
 
           {/* Desktop Quick Nav */}
           <div className="hidden md:flex items-center gap-1.5 bg-slate-100 p-1 rounded-2xl">
@@ -1536,7 +1629,7 @@ export default function App() {
             ))}
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="hidden md:flex items-center gap-2 shrink-0">
             <button
               onClick={() => setWalletModalOpen(true)}
               className="px-2.5 py-2 rounded-xl bg-violet-50 hover:bg-violet-100 text-violet-800 border border-violet-200 text-xs font-extrabold flex items-center gap-1.5"
@@ -1598,7 +1691,7 @@ export default function App() {
             </div>
 
             <InstallAppButton lang={lang} variant="header" />
-            <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 text-[11px] font-extrabold border border-emerald-200">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 text-[11px] font-extrabold border border-emerald-200">
               <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
               {onlineDriversCount}{' '}
               {lang === 'ar' ? 'كباتن قريبين' : 'riders online'}
@@ -1608,7 +1701,7 @@ export default function App() {
               className="relative px-3 py-2 rounded-xl bg-slate-900 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-sm hover:bg-slate-800"
             >
               <ShoppingBag className="w-4 h-4 text-emerald-400" />
-              <span className="hidden sm:inline">{t.tabCart}</span>
+              <span>{t.tabCart}</span>
               {cartCount > 0 && (
                 <span className="px-1.5 py-0.5 rounded-full bg-orange-500 text-white text-[10px]">
                   {cartCount}
@@ -1623,6 +1716,36 @@ export default function App() {
             </button>
           </div>
         </div>
+
+        {/* Mobile Notification Dropdown Drawer */}
+        {notifOpen && (
+          <div className="md:hidden mx-3 mb-2 bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden animate-carto-pop">
+            <div className="px-4 py-2.5 bg-[#111834] text-white flex items-center justify-between text-xs font-extrabold">
+              <span>{lang === 'ar' ? 'مركز الإشعارات' : 'Notifications'}</span>
+              <button onClick={() => setNotifOpen(false)}>
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="max-h-56 overflow-y-auto divide-y divide-slate-100">
+              {notifications.length === 0 ? (
+                <div className="p-4 text-center text-xs text-slate-400">
+                  {lang === 'ar' ? 'لا توجد إشعارات جديدة' : 'No notifications yet'}
+                </div>
+              ) : (
+                notifications.map((n) => (
+                  <div key={n.id} className="p-3 text-xs space-y-0.5">
+                    <div className="font-extrabold text-slate-900">
+                      {lang === 'ar' ? n.titleAr : n.titleEn}
+                    </div>
+                    <div className="text-slate-600">
+                      {lang === 'ar' ? n.bodyAr : n.bodyEn}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
       </header>
 
       {/* Persistent Active Order Live Status Banner */}
@@ -1661,135 +1784,116 @@ export default function App() {
         );
       })()}
 
-      <main className="max-w-6xl mx-auto px-4 py-5 space-y-6">
+      <main className="max-w-6xl mx-auto px-3 sm:px-4 py-4 sm:py-5 space-y-5 sm:space-y-6">
         {tab === 'home' && (
           <>
-            {/* Flagship Hero Banner */}
-            <div className="relative overflow-hidden bg-gradient-to-br from-[#111834] via-[#1E1B4B] to-violet-700 rounded-3xl p-5 sm:p-7 text-white shadow-xl">
-              <div className="absolute -end-10 -top-10 w-56 h-56 bg-violet-400/25 rounded-full blur-2xl" />
-              <div className="relative grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
-                <div className="lg:col-span-7 space-y-3">
-                  <div className="inline-flex items-center gap-1.5 bg-white/15 backdrop-blur px-3 py-1 rounded-full text-xs font-bold">
-                    <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-                    {lang === 'ar'
-                      ? 'الجيل الجديد من التوصيل الذكي'
-                      : 'Next-Gen AI + GPS Delivery'}
-                  </div>
-                  <h2 className="text-xl sm:text-3xl font-extrabold leading-tight">
-                    {lang === 'ar'
-                      ? `أهلاً ${user.name.split(' ')[0]}! اطلب كل ما تحتاجه في دقائق`
-                      : `Hey ${user.name.split(' ')[0]}! Everything delivered in minutes`}
-                  </h2>
-                  <p className="text-xs sm:text-sm text-teal-100 max-w-xl">
-                    {lang === 'ar'
-                      ? 'حدّد موقعك بدقة على الخريطة، اسأل المساعد الذكي، وتتبع أقرب دليفري لحظة بلحظة مع محادثة مباشرة.'
-                      : 'Pin your exact address on the map, ask Carto AI, and track the nearest rider live with direct chat.'}
-                  </p>
+            {/* Interactive 3D Hero Carousel */}
+            <MobileHeroSlider
+              lang={lang}
+              userName={user.name}
+              onlineDriversCount={onlineDriversCount}
+              walletBalance={wallet?.balance ?? 0}
+              loyaltyPoints={wallet?.loyaltyPoints ?? 0}
+              promos={promos}
+              onOpenAI={() => setTab('ai')}
+              onOpenWallet={() => setWalletModalOpen(true)}
+              onCopyPromo={(code) => {
+                setPromoInput(code);
+                showToast(
+                  lang === 'ar'
+                    ? `تم نسخ الكود ${code} — استخدمه في السلة!`
+                    : `Copied promo ${code} for checkout!`
+                );
+              }}
+            />
 
-                  {/* Search + AI Trigger */}
-                  <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
-                    <div className="relative flex-1">
-                      <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3.5" />
-                      <input
-                        type="text"
-                        value={searchQuery}
-                        onChange={(e) => setSearchQuery(e.target.value)}
-                        placeholder={t.searchPlaceholder}
-                        className="w-full ps-10 pe-4 py-3 rounded-2xl bg-white text-slate-900 text-sm font-semibold focus:outline-none shadow-lg"
-                      />
-                    </div>
-                    <button
-                      onClick={() => setTab('ai')}
-                      className="px-5 py-3 rounded-2xl bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white font-extrabold text-sm shadow-lg flex items-center justify-center gap-2 shrink-0"
-                    >
-                      <Bot className="w-4 h-4" />
-                      {t.aiAssistantTitle}
-                    </button>
-                  </div>
-                </div>
-
-                {/* Live Promo Cards */}
-                <div className="lg:col-span-5 grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-1 gap-2">
-                  {promos.slice(0, 3).map((promo) => (
-                    <button
-                      key={promo.code}
-                      onClick={() => {
-                        setPromoInput(promo.code);
-                        showToast(
-                          lang === 'ar'
-                            ? `تم نسخ الكود ${promo.code} — استخدمه في السلة!`
-                            : `Copied promo ${promo.code} for checkout!`
-                        );
-                      }}
-                      className="text-start bg-white/10 hover:bg-white/15 backdrop-blur border border-white/15 rounded-2xl p-3 transition flex items-center justify-between gap-2"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <Tag className="w-3.5 h-3.5 text-amber-300" />
-                          <span className="font-extrabold text-xs tracking-wider text-amber-300">
-                            {promo.code}
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-teal-50 truncate mt-0.5">
-                          {lang === 'ar' ? promo.descriptionAr : promo.descriptionEn}
-                        </p>
-                      </div>
-                      <span className="px-2 py-1 rounded-lg bg-white/20 text-[10px] font-bold shrink-0">
-                        {lang === 'ar' ? 'استخدم' : 'Use'}
-                      </span>
-                    </button>
-                  ))}
-                </div>
+            {/* Elevated 3D Search + Quick AI Bar */}
+            <div className="carto-3d-card bg-white rounded-3xl p-2 sm:p-2.5 border border-slate-200/80 flex items-center gap-2">
+              <div className="relative flex-1 min-w-0">
+                <Search className="w-4 h-4 text-violet-500 absolute top-1/2 -translate-y-1/2 start-3.5" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder={t.searchPlaceholder}
+                  className="w-full ps-10 pe-3 py-2.5 rounded-2xl bg-slate-50 text-slate-900 text-xs sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-violet-500/40"
+                />
               </div>
+              <button
+                type="button"
+                onClick={() => setTab('ai')}
+                className="carto-3d-pill shrink-0 px-3.5 sm:px-5 py-2.5 rounded-2xl bg-gradient-to-r from-[#111834] to-violet-700 text-white font-extrabold text-xs flex items-center gap-1.5"
+              >
+                <Bot className="w-4 h-4 text-teal-300 animate-bounce" style={{ animationDuration: '2.4s' }} />
+                <span className="hidden sm:inline">{t.aiAssistantTitle}</span>
+                <span className="sm:hidden">{lang === 'ar' ? 'الذكي' : 'AI'}</span>
+              </button>
             </div>
 
-            {/* Category Cards & Favorites Toggle */}
-            <div className="flex items-center gap-2.5 overflow-x-auto pb-1">
+            {/* 3D Animated Category Snap Carousel */}
+            <div className="flex items-center gap-2.5 overflow-x-auto snap-x snap-mandatory pb-1.5 -mx-3 px-3 sm:mx-0 sm:px-0 no-scrollbar">
               <button
                 onClick={() => setSelectedCategory('all')}
-                className={`px-4 py-2.5 rounded-2xl text-xs font-extrabold whitespace-nowrap border transition ${
+                className={`snap-start px-3.5 py-2 rounded-2xl text-xs font-extrabold whitespace-nowrap border transition flex items-center gap-2 shrink-0 ${
                   selectedCategory === 'all'
-                    ? 'bg-slate-900 text-white border-slate-900 shadow-md'
-                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                    ? 'carto-3d-pill bg-[#111834] text-white border-[#111834]'
+                    : 'bg-white text-slate-700 border-slate-200 shadow-sm hover:bg-slate-100'
                 }`}
               >
-                ✨ {t.allCategories}
+                <span
+                  className={`w-6 h-6 rounded-xl flex items-center justify-center text-sm ${
+                    selectedCategory === 'all'
+                      ? 'bg-white/15 animate-carto-pop'
+                      : 'bg-slate-100'
+                  }`}
+                >
+                  ✨
+                </span>
+                <span>{t.allCategories}</span>
               </button>
               {(Object.keys(STORE_CATEGORY_LABELS) as StoreCategory[]).map((cat) => {
                 const info = STORE_CATEGORY_LABELS[cat];
+                const isSelected = selectedCategory === cat;
                 return (
                   <button
                     key={cat}
                     onClick={() => setSelectedCategory(cat)}
-                    className={`px-4 py-2.5 rounded-2xl text-xs font-extrabold whitespace-nowrap border transition ${
-                      selectedCategory === cat
-                        ? 'bg-teal-600 text-white border-teal-600 shadow-md'
-                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                    className={`snap-start px-3.5 py-2 rounded-2xl text-xs font-extrabold whitespace-nowrap border transition flex items-center gap-2 shrink-0 ${
+                      isSelected
+                        ? 'carto-3d-pill bg-gradient-to-r from-teal-600 to-emerald-600 text-white border-teal-600'
+                        : 'bg-white text-slate-700 border-slate-200 shadow-sm hover:bg-slate-100'
                     }`}
                   >
-                    {info.emoji} {lang === 'ar' ? info.ar : info.en}
+                    <span
+                      className={`w-6 h-6 rounded-xl flex items-center justify-center text-sm ${
+                        isSelected ? 'bg-white/20 animate-carto-pop' : 'bg-slate-100'
+                      }`}
+                    >
+                      {info.emoji}
+                    </span>
+                    <span>{lang === 'ar' ? info.ar : info.en}</span>
                   </button>
                 );
               })}
               <button
                 onClick={() => setFavoritesOnly(!favoritesOnly)}
-                className={`px-4 py-2.5 rounded-2xl text-xs font-extrabold whitespace-nowrap border transition flex items-center gap-1.5 ${
+                className={`snap-start px-3.5 py-2 rounded-2xl text-xs font-extrabold whitespace-nowrap border transition flex items-center gap-1.5 shrink-0 ${
                   favoritesOnly
-                    ? 'bg-rose-600 text-white border-rose-600 shadow-md'
-                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                    ? 'carto-3d-pill bg-rose-600 text-white border-rose-600'
+                    : 'bg-white text-slate-700 border-slate-200 shadow-sm hover:bg-slate-100'
                 }`}
               >
-                <Heart className={`w-3.5 h-3.5 ${favoritesOnly ? 'fill-white' : ''}`} />
+                <Heart className={`w-3.5 h-3.5 ${favoritesOnly ? 'fill-white animate-carto-pop' : ''}`} />
                 {t.favoritesOnly}
               </button>
             </div>
 
-            {/* AI Curated Products Carousel */}
+            {/* AI Curated Products Horizontal 3D Swipe Carousel on Mobile / Grid on Desktop */}
             {recommendations.length > 0 && (
               <section className="space-y-3">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-lg font-extrabold text-slate-900 flex items-center gap-2">
-                    <Sparkles className="w-5 h-5 text-amber-500" />
+                  <h3 className="text-base sm:text-lg font-extrabold text-slate-900 flex items-center gap-2">
+                    <Sparkles className="w-5 h-5 text-amber-500 animate-pulse" />
                     {t.aiForYou}
                   </h3>
                   <button
@@ -1800,13 +1904,13 @@ export default function App() {
                   </button>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                <div className="flex overflow-x-auto snap-x snap-mandatory gap-3.5 pb-3 -mx-3 px-3 no-scrollbar md:mx-0 md:px-0 md:grid md:grid-cols-2 lg:grid-cols-3 md:gap-4">
                   {recommendations.slice(0, 6).map((rec) => {
                     const liked = isFavorited('product', rec.product.id);
                     return (
                       <div
                         key={rec.product.id}
-                        className="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-sm hover:shadow-lg transition flex flex-col"
+                        className="min-w-[76vw] sm:min-w-[290px] md:min-w-0 snap-center carto-3d-card bg-white rounded-3xl border border-slate-200/80 overflow-hidden flex flex-col"
                       >
                         <div className="relative h-36">
                           <SmartImage
@@ -1815,17 +1919,17 @@ export default function App() {
                             emoji={rec.product.imageEmoji}
                             className="w-full h-full"
                           />
-                          <div className="absolute inset-0 bg-gradient-to-t from-slate-950/60 via-transparent to-transparent" />
-                          <span className="absolute top-3 start-3 px-2.5 py-1 rounded-full bg-amber-400 text-slate-950 text-[11px] font-extrabold shadow">
+                          <div className="absolute inset-0 bg-gradient-to-t from-slate-950/65 via-transparent to-transparent" />
+                          <span className="absolute top-3 start-3 px-2.5 py-1 rounded-full bg-amber-400 text-slate-950 text-[11px] font-extrabold shadow-md">
                             ✨ {rec.matchScore}% {t.matchPct}
                           </span>
                           <button
                             onClick={() => toggleFavorite('product', rec.product.id)}
-                            className="absolute top-3 end-3 w-8 h-8 rounded-full bg-white/90 backdrop-blur flex items-center justify-center shadow"
+                            className="absolute top-3 end-3 w-8 h-8 rounded-full bg-white/90 backdrop-blur flex items-center justify-center shadow active:scale-90 transition"
                           >
                             <Heart
                               className={`w-4 h-4 ${
-                                liked ? 'fill-rose-500 text-rose-500' : 'text-slate-600'
+                                liked ? 'fill-rose-500 text-rose-500 animate-carto-pop' : 'text-slate-600'
                               }`}
                             />
                           </button>
@@ -1839,7 +1943,7 @@ export default function App() {
                             <h4 className="font-extrabold text-sm text-slate-900">
                               {lang === 'ar' ? rec.product.nameAr : rec.product.nameEn}
                             </h4>
-                            <p className="text-[11px] text-teal-700 font-semibold mt-1">
+                            <p className="text-[11px] text-teal-700 font-semibold mt-1 line-clamp-2">
                               {lang === 'ar' ? rec.reasonAr : rec.reasonEn}
                             </p>
                           </div>
@@ -1852,7 +1956,7 @@ export default function App() {
                             </span>
                             <button
                               onClick={() => addProductToCart(rec.product, rec.store)}
-                              className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-extrabold shadow-sm"
+                              className="carto-3d-pill px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-extrabold"
                             >
                               + {t.addToCart}
                             </button>
@@ -1865,9 +1969,9 @@ export default function App() {
               </section>
             )}
 
-            {/* Nearby Stores Grid */}
+            {/* Nearby Stores 3D Cards Grid */}
             <section className="space-y-3">
-              <h3 className="text-lg font-extrabold text-slate-900 flex items-center gap-2">
+              <h3 className="text-base sm:text-lg font-extrabold text-slate-900 flex items-center gap-2">
                 <StoreIcon className="w-5 h-5 text-teal-600" />
                 {t.nearbyStores} ({visibleStores.length})
               </h3>
@@ -1878,7 +1982,7 @@ export default function App() {
                     <div
                       key={s.id}
                       onClick={() => openStore(s.id)}
-                      className="cursor-pointer group bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-sm hover:shadow-xl hover:border-teal-400 transition flex flex-col"
+                      className="cursor-pointer group carto-3d-card bg-white rounded-3xl border border-slate-200/80 overflow-hidden hover:border-teal-400 flex flex-col"
                     >
                       <div className="relative h-40 overflow-hidden">
                         <SmartImage
@@ -1887,9 +1991,9 @@ export default function App() {
                           emoji={s.imageEmoji}
                           className="w-full h-full group-hover:scale-105 transition duration-500"
                         />
-                        <div className="absolute inset-0 bg-gradient-to-t from-slate-950/75 via-slate-950/15 to-transparent" />
+                        <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-slate-950/20 to-transparent" />
                         {(s.badgeAr || s.badgeEn) && (
-                          <span className="absolute top-3 start-3 px-2.5 py-1 rounded-full bg-white/95 text-slate-900 text-[11px] font-extrabold shadow">
+                          <span className="absolute top-3 start-3 px-2.5 py-1 rounded-full bg-white/95 text-slate-900 text-[11px] font-extrabold shadow-md">
                             {lang === 'ar' ? s.badgeAr : s.badgeEn}
                           </span>
                         )}
@@ -1898,11 +2002,11 @@ export default function App() {
                             e.stopPropagation();
                             toggleFavorite('store', s.id);
                           }}
-                          className="absolute top-3 end-3 w-8 h-8 rounded-full bg-white/90 backdrop-blur flex items-center justify-center shadow"
+                          className="absolute top-3 end-3 w-8 h-8 rounded-full bg-white/90 backdrop-blur flex items-center justify-center shadow active:scale-90 transition"
                         >
                           <Heart
                             className={`w-4 h-4 ${
-                              liked ? 'fill-rose-500 text-rose-500' : 'text-slate-600'
+                              liked ? 'fill-rose-500 text-rose-500 animate-carto-pop' : 'text-slate-600'
                             }`}
                           />
                         </button>
@@ -1927,9 +2031,9 @@ export default function App() {
                             <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
                             {s.rating} ({s.reviewCount})
                           </span>
-                          <div className="flex items-center gap-2 text-[11px]">
+                          <div className="flex items-center gap-1.5 text-[11px]">
                             {s.distanceKm != null && (
-                              <span className="bg-teal-50 text-teal-700 px-2 py-0.5 rounded-lg">
+                              <span className="bg-teal-50 text-teal-700 px-2 py-0.5 rounded-lg border border-teal-100">
                                 📍 {s.distanceKm} {t.km}
                               </span>
                             )}
@@ -1939,7 +2043,7 @@ export default function App() {
                               </span>
                             )}
                             {s.estimatedDeliveryFee != null && (
-                              <span className="bg-orange-50 text-orange-700 px-2 py-0.5 rounded-lg">
+                              <span className="bg-orange-50 text-orange-700 px-2 py-0.5 rounded-lg border border-orange-100">
                                 {s.estimatedDeliveryFee} {t.egp}
                               </span>
                             )}
@@ -3592,9 +3696,9 @@ export default function App() {
         />
       )}
 
-      {/* Mobile Bottom Navigation */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur border-t border-slate-200 shadow-lg">
-        <div className="max-w-3xl mx-auto grid grid-cols-5 py-1.5">
+      {/* Floating 3D Glass Mobile Bottom Dock */}
+      <nav className="md:hidden fixed bottom-3 inset-x-3 z-40 rounded-3xl bg-[#111834]/95 backdrop-blur-xl border border-violet-400/25 shadow-[0_18px_40px_-8px_rgba(17,24,52,0.55)] pb-safe">
+        <div className="max-w-3xl mx-auto grid grid-cols-5 py-1.5 px-1">
           {(
             [
               { id: 'home', label: t.tabHome, icon: Home },
@@ -3610,14 +3714,22 @@ export default function App() {
               <button
                 key={item.id}
                 onClick={() => setTab(item.id)}
-                className={`relative flex flex-col items-center justify-center py-1.5 text-[11px] font-bold transition ${
-                  active ? 'text-teal-700' : 'text-slate-400 hover:text-slate-700'
+                className={`relative flex flex-col items-center justify-center py-1 text-[10px] font-extrabold transition-all duration-200 ${
+                  active ? 'text-teal-300' : 'text-slate-400 hover:text-white'
                 }`}
               >
-                <Icon className="w-5 h-5 mb-0.5" />
+                <span
+                  className={`flex items-center justify-center w-9 h-8 rounded-2xl mb-0.5 transition-all duration-200 ${
+                    active
+                      ? '-translate-y-1.5 bg-gradient-to-br from-violet-500 to-teal-400 text-white shadow-[0_10px_20px_-4px_rgba(45,212,191,0.55)] animate-carto-pop'
+                      : ''
+                  }`}
+                >
+                  <Icon className="w-4 h-4" />
+                </span>
                 <span>{item.label}</span>
                 {'badge' in item && item.badge ? (
-                  <span className="absolute top-0.5 end-1/4 bg-orange-500 text-white text-[10px] font-extrabold w-4 h-4 rounded-full flex items-center justify-center">
+                  <span className="absolute top-0.5 end-2 bg-orange-500 text-white text-[10px] font-extrabold min-w-4 h-4 px-1 rounded-full flex items-center justify-center shadow animate-bounce">
                     {item.badge}
                   </span>
                 ) : null}

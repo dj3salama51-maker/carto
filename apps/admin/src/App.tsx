@@ -1362,6 +1362,77 @@ export default function App() {
     }
   };
 
+  const handleDownloadBackup = async () => {
+    if (!token) return;
+    try {
+      const backup = await apiRequest<Record<string, unknown>>(
+        '/api/admin/backup',
+        {},
+        token
+      );
+      const blob = new Blob([JSON.stringify(backup, null, 2)], {
+        type: 'application/json',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `carto-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast(
+        lang === 'ar' ? 'تم تحميل النسخة الاحتياطية بنجاح!' : 'Backup downloaded!'
+      );
+    } catch (err) {
+      showToast((err as Error).message);
+    }
+  };
+
+  const handleSyncPostgresNow = async () => {
+    if (!token) return;
+    try {
+      const res = await apiRequest<{ ok: boolean }>(
+        '/api/admin/backup/sync',
+        { method: 'POST' },
+        token
+      );
+      await loadAll();
+      showToast(
+        res.ok
+          ? lang === 'ar'
+            ? '✅ تمت مزامنة قاعدة البيانات مع PostgreSQL بنجاح'
+            : '✅ Synced snapshot to PostgreSQL'
+          : lang === 'ar'
+          ? 'PostgreSQL غير مربوط بعد (أضف DATABASE_URL أولاً)'
+          : 'PostgreSQL DATABASE_URL not configured yet'
+      );
+    } catch (err) {
+      showToast((err as Error).message);
+    }
+  };
+
+  const handleRestoreBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !token) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const res = await apiRequest<{ restoredRows: number; tablesRestored: number }>(
+        '/api/admin/restore',
+        { method: 'POST', body: JSON.stringify(parsed) },
+        token
+      );
+      await loadAll();
+      showToast(
+        lang === 'ar'
+          ? `✅ تمت استعادة ${res.restoredRows} سجل من ${res.tablesRestored} جدول!`
+          : `✅ Restored ${res.restoredRows} rows across ${res.tablesRestored} tables!`
+      );
+    } catch (err) {
+      showToast((err as Error).message);
+    }
+  };
+
   const handleCreatePromo = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!token) return;
@@ -1657,6 +1728,34 @@ export default function App() {
             );
           })}
         </div>
+
+        {/* Persistence Warning Banner when running on ephemeral container storage */}
+        {metrics?.persistence && !metrics.persistence.isPersistent && (
+          <div className="bg-amber-50 border-2 border-amber-300 rounded-3xl p-4 flex flex-wrap items-center justify-between gap-3 shadow-sm">
+            <div className="space-y-1">
+              <div className="font-extrabold text-xs sm:text-sm text-amber-950 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>
+                  {lang === 'ar'
+                    ? `تنبيه مهم: التخزين الحالي مؤقت (${metrics.persistence.dbPath}) وقد تُمسح البيانات عند إعادة النشر!`
+                    : `Warning: Running on ephemeral storage (${metrics.persistence.dbPath}); redeploys may wipe data!`}
+                </span>
+              </div>
+              <p className="text-[11px] text-amber-900">
+                {lang === 'ar'
+                  ? 'لحفظ بياناتك نهائياً بعد كل تحديث: أضف PostgreSQL في Railway (ينشئ متغير DATABASE_URL تلقائياً) أو اربط Volume على المسار /data وأزل DB_PATH=/tmp/carto.db.'
+                  : 'To keep data across updates: attach a Railway PostgreSQL database (auto-sets DATABASE_URL) or mount a Volume at /data and remove DB_PATH=/tmp/carto.db.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleDownloadBackup}
+              className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold shrink-0"
+            >
+              {lang === 'ar' ? 'تحميل نسخة احتياطية الآن' : 'Download Backup Now'}
+            </button>
+          </div>
+        )}
 
         {/* OVERVIEW */}
         {tab === 'overview' && (
@@ -3377,6 +3476,78 @@ export default function App() {
                     ? 'حذف كل البيانات التجريبية الآن'
                     : 'Purge All Demo Data'}
                 </button>
+              </div>
+            </div>
+
+            {/* 4. Database Persistence & One-Click Backup / Restore */}
+            <div className="bg-white rounded-3xl border border-slate-200 p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-extrabold text-sm text-slate-900">
+                    {lang === 'ar'
+                      ? 'حماية البيانات والنسخ الاحتياطي الدائم'
+                      : 'Database Persistence & Backup / Restore'}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    {lang === 'ar'
+                      ? 'الوضع الحالي: '
+                      : 'Current mode: '}
+                    <span className="font-mono font-bold text-slate-800">
+                      {metrics?.persistence?.mode ?? 'unknown'} ({metrics?.persistence?.dbPath})
+                    </span>
+                    {metrics?.persistence?.lastSyncedAt && (
+                      <span className="ms-2 text-emerald-700 font-bold">
+                        • {lang === 'ar' ? 'آخر مزامنة:' : 'Last synced:'}{' '}
+                        {new Date(metrics.persistence.lastSyncedAt).toLocaleString()}
+                      </span>
+                    )}
+                  </p>
+                </div>
+                <span
+                  className={`px-3 py-1 rounded-full text-xs font-extrabold ${
+                    metrics?.persistence?.isPersistent
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : 'bg-amber-100 text-amber-800'
+                  }`}
+                >
+                  {metrics?.persistence?.isPersistent
+                    ? lang === 'ar'
+                      ? '✅ محمي ودائم عبر التحديثات'
+                      : '✅ Persistent Across Updates'
+                    : lang === 'ar'
+                    ? '⚠️ تخزين مؤقت (يُفقد عند التحديث)'
+                    : '⚠️ Ephemeral Storage'}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap gap-2.5 text-xs pt-1">
+                <button
+                  type="button"
+                  onClick={handleDownloadBackup}
+                  className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-extrabold"
+                >
+                  {lang === 'ar' ? '⬇️ تحميل نسخة احتياطية كاملة (.json)' : '⬇️ Download Full Backup (.json)'}
+                </button>
+                {metrics?.persistence?.mode === 'postgres-sync' && (
+                  <button
+                    type="button"
+                    onClick={handleSyncPostgresNow}
+                    className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold"
+                  >
+                    {lang === 'ar' ? '🔄 مزامنة فورية مع PostgreSQL' : '🔄 Sync to PostgreSQL Now'}
+                  </button>
+                )}
+                <label className="cursor-pointer px-4 py-2.5 rounded-xl bg-violet-100 hover:bg-violet-200 text-violet-900 font-extrabold inline-flex items-center">
+                  <span>
+                    {lang === 'ar' ? '⬆️ استعادة من ملف نسخة احتياطية' : '⬆️ Restore From Backup File'}
+                  </span>
+                  <input
+                    type="file"
+                    accept="application/json,.json"
+                    onChange={handleRestoreBackupFile}
+                    className="hidden"
+                  />
+                </label>
               </div>
             </div>
           </div>

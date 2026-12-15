@@ -191,7 +191,7 @@ export function FloatingAIRobot({
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-label={lang === 'ar' ? 'مساعد كارتو الذكي' : 'Carto AI Robot'}
-        className="fixed bottom-20 md:bottom-6 end-5 z-40 group flex items-center gap-2.5 bg-gradient-to-br from-[#111834] via-violet-900 to-violet-700 text-white p-3.5 rounded-full shadow-2xl shadow-violet-900/40 border-2 border-teal-400/50 hover:scale-105 active:scale-95 transition-all duration-200"
+        className="fixed bottom-24 md:bottom-6 end-4 sm:end-5 z-40 group flex items-center gap-2.5 bg-gradient-to-br from-[#111834] via-violet-900 to-violet-700 text-white p-3.5 rounded-full shadow-[0_18px_36px_-8px_rgba(91,33,182,0.65)] border-2 border-teal-400/60 hover:scale-105 active:scale-95 transition-all duration-200 animate-carto-float"
       >
         <span className="absolute -top-1 -end-1 flex h-3.5 w-3.5">
           <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-teal-400 opacity-75" />
@@ -206,7 +206,7 @@ export function FloatingAIRobot({
       {/* Floating Robot Chat Window */}
       {open && (
         <div
-          className="fixed bottom-36 md:bottom-24 end-4 sm:end-5 z-50 w-[calc(100vw-2rem)] sm:w-[400px] max-h-[75vh] bg-white rounded-3xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden"
+          className="fixed bottom-40 md:bottom-24 end-4 sm:end-5 z-50 w-[calc(100vw-2rem)] sm:w-[400px] max-h-[70vh] sm:max-h-[75vh] bg-white rounded-3xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden"
           dir={lang === 'ar' ? 'rtl' : 'ltr'}
         >
           {/* Header */}
