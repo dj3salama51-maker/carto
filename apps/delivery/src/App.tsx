@@ -30,8 +30,10 @@ import {
   ORDER_STATUS_LABELS,
   VEHICLE_LABELS,
   type AppNotification,
+  type DriverAccountSummary,
   type DriverPayout,
   type DriverProfile,
+  type DriverSettlement,
   type LanguageCode,
   type Order,
   type OrderMessage,
@@ -79,6 +81,8 @@ export default function App() {
   const [payoutModalOpen, setPayoutModalOpen] = useState(false);
   const [payouts, setPayouts] = useState<DriverPayout[]>([]);
   const [availablePayoutBalance, setAvailablePayoutBalance] = useState<number>(0);
+  const [ledgerSummary, setLedgerSummary] = useState<DriverAccountSummary | null>(null);
+  const [settlements, setSettlements] = useState<DriverSettlement[]>([]);
   const [payoutForm, setPayoutForm] = useState<{
     amount: number;
     method: DriverPayout['method'];
@@ -117,7 +121,7 @@ export default function App() {
   const loadDriverWorkspace = useCallback(async () => {
     if (!token) return;
     try {
-      const [profileRes, ordersRes, payoutRes, notifRes] = await Promise.all([
+      const [profileRes, ordersRes, payoutRes, ledgerRes, notifRes] = await Promise.all([
         apiRequest<{ driver: DriverProfile }>('/api/drivers/me/profile', {}, token),
         apiRequest<{ orders: Order[] }>('/api/orders', {}, token),
         apiRequest<{
@@ -126,6 +130,13 @@ export default function App() {
         }>('/api/drivers/me/payouts', {}, token).catch(() => ({
           payouts: [],
           balance: { availableForPayout: 0 },
+        })),
+        apiRequest<{
+          summary: DriverAccountSummary | null;
+          settlements: DriverSettlement[];
+        }>('/api/drivers/me/ledger', {}, token).catch(() => ({
+          summary: null,
+          settlements: [],
         })),
         apiRequest<{ notifications: AppNotification[]; unreadCount: number }>(
           '/api/notifications',
@@ -137,6 +148,8 @@ export default function App() {
       setOrders(ordersRes.orders);
       setPayouts(payoutRes.payouts);
       setAvailablePayoutBalance(payoutRes.balance.availableForPayout);
+      setLedgerSummary(ledgerRes.summary);
+      setSettlements(ledgerRes.settlements);
       setNotifications(notifRes.notifications);
       setUnreadNotifs(notifRes.unreadCount);
     } catch {
@@ -214,6 +227,9 @@ export default function App() {
     });
     socket.on('payout:updated', (payout: DriverPayout) => {
       setPayouts((prev) => [payout, ...prev.filter((p) => p.id !== payout.id)]);
+      loadDriverWorkspaceRef.current();
+    });
+    socket.on('accounting:updated', () => {
       loadDriverWorkspaceRef.current();
     });
     socket.on('notification:new', (notif: AppNotification) => {
@@ -1543,6 +1559,44 @@ export default function App() {
               </button>
             </div>
 
+            {ledgerSummary && (
+              <div className="rounded-2xl bg-slate-900 text-white p-4 space-y-2 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-300 font-bold">
+                    {lang === 'ar' ? 'صافي حساب التسوية الحالي' : 'Net Accounting Balance'}
+                  </span>
+                  <span
+                    className={`font-extrabold text-base ${
+                      ledgerSummary.netBalanceEgp >= 0 ? 'text-emerald-400' : 'text-amber-300'
+                    }`}
+                  >
+                    {ledgerSummary.netBalanceEgp > 0 ? '+' : ''}
+                    {ledgerSummary.netBalanceEgp} EGP
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-2 pt-2 border-t border-white/10 text-[11px]">
+                  <div>
+                    <div className="text-slate-400">{lang === 'ar' ? 'أرباح + إكرامية' : 'Earnings'}</div>
+                    <div className="font-bold text-emerald-300">
+                      {Math.round((ledgerSummary.unsettledEarningsEgp + ledgerSummary.unsettledTipsEgp) * 100) / 100} EGP
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-slate-400">{lang === 'ar' ? 'كاش محصّل' : 'Cash COD'}</div>
+                    <div className="font-bold text-amber-300">
+                      {ledgerSummary.unsettledCashCollectedEgp} EGP
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-slate-400">{lang === 'ar' ? 'المسافة' : 'Road Km'}</div>
+                    <div className="font-bold text-teal-300">
+                      {ledgerSummary.totalRoadKm} km
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
             <form onSubmit={handleRequestPayout} className="space-y-3 text-xs">
               <div className="grid grid-cols-2 gap-2">
                 <input
@@ -1630,6 +1684,35 @@ export default function App() {
                 </div>
               )}
             </div>
+
+            {settlements.length > 0 && (
+              <div className="space-y-2 pt-2 border-t border-slate-100">
+                <div className="text-xs font-extrabold text-slate-700">
+                  {lang === 'ar' ? 'التسويات الأسبوعية / الشهرية' : 'Weekly / Monthly Settlements'}
+                </div>
+                <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                  {settlements.map((s) => (
+                    <div
+                      key={s.id}
+                      className="flex items-center justify-between p-2.5 rounded-xl bg-violet-50 border border-violet-100 text-xs"
+                    >
+                      <div>
+                        <div className="font-extrabold text-violet-950">
+                          {s.id} • {s.cycle}
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          {s.periodStart.slice(0, 10)} → {s.periodEnd.slice(0, 10)} ({s.orderCount} {lang === 'ar' ? 'طلبات' : 'orders'})
+                        </div>
+                      </div>
+                      <span className="font-extrabold text-slate-900">
+                        {s.netSettlementEgp > 0 ? '+' : ''}
+                        {s.netSettlementEgp} EGP
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

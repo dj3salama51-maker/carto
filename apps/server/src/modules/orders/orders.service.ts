@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import {
   calculateDeliveryFee,
+  calculateDeliveryPriceFromDistance,
+  DEFAULT_PRICING_RULES,
   estimateEtaMinutes,
   haversineDistanceKm,
   type AddressDetails,
@@ -10,6 +12,7 @@ import {
   type OrderItem,
   type OrderMessage,
   type OrderPaymentStatus,
+  type OrderPricingBreakdown,
   type OrderReview,
   type OrderStatus,
   type OrderTimelineEvent,
@@ -18,10 +21,12 @@ import {
 } from '@carto/shared';
 import type { CartoDb } from '../../core/db/database.js';
 import type { EventBus } from '../../core/events.js';
+import type { AccountingService } from '../accounting/accounting.service.js';
 import type { ProductRow, StoreRow } from '../catalog/catalog.routes.js';
 import type { GeoService } from '../geo/geo.service.js';
 import type { NotificationsService } from '../notifications/notifications.service.js';
 import type { PreferencesService } from '../preferences/preferences.service.js';
+import type { PricingService } from '../pricing/pricing.service.js';
 import type { PromosService } from '../promos/promos.service.js';
 import type { WalletService } from '../wallet/wallet.service.js';
 import type { ZonesService } from '../zones/zones.service.js';
@@ -75,6 +80,11 @@ interface OrderJoinedRow {
   rating_given_json?: string | null;
   ai_assisted: number;
   eta_minutes: number;
+  route_distance_km?: number | null;
+  route_duration_minutes?: number | null;
+  route_source?: 'osrm' | 'fallback_road' | null;
+  route_geometry_json?: string | null;
+  pricing_breakdown_json?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -142,6 +152,24 @@ function mapOrderRow(row: OrderJoinedRow): Order {
     }
   }
 
+  let routeGeometry: Array<[number, number]> | undefined;
+  if (row.route_geometry_json) {
+    try {
+      routeGeometry = JSON.parse(row.route_geometry_json) as Array<[number, number]>;
+    } catch {
+      routeGeometry = undefined;
+    }
+  }
+
+  let pricingBreakdown: OrderPricingBreakdown | null = null;
+  if (row.pricing_breakdown_json) {
+    try {
+      pricingBreakdown = JSON.parse(row.pricing_breakdown_json) as OrderPricingBreakdown;
+    } catch {
+      pricingBreakdown = null;
+    }
+  }
+
   return {
     id: row.id,
     customerId: row.customer_id,
@@ -192,6 +220,12 @@ function mapOrderRow(row: OrderJoinedRow): Order {
     ratingGiven,
     aiAssisted: row.ai_assisted === 1,
     etaMinutes: row.eta_minutes,
+    routeDistanceKm: row.route_distance_km ?? pricingBreakdown?.routeDistanceKm ?? undefined,
+    routeDurationMinutes:
+      row.route_duration_minutes ?? pricingBreakdown?.routeDurationMinutes ?? undefined,
+    routeSource: row.route_source ?? pricingBreakdown?.routeSource ?? undefined,
+    routeGeometry,
+    pricingBreakdown,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -206,7 +240,9 @@ export class OrdersService {
     private readonly events: EventBus,
     private readonly zonesService?: ZonesService,
     private readonly walletService?: WalletService,
-    private readonly notificationsService?: NotificationsService
+    private readonly notificationsService?: NotificationsService,
+    private readonly pricingService?: PricingService,
+    private readonly accountingService?: AccountingService
   ) {}
 
   private baseSelectSql(): string {
@@ -293,7 +329,7 @@ export class OrdersService {
     return rows.map(mapOrderRow);
   }
 
-  createOrder(
+  async createOrder(
     customerId: string,
     input: {
       storeId: string;
@@ -311,7 +347,7 @@ export class OrdersService {
       notes?: string;
       aiAssisted?: boolean;
     }
-  ): Order {
+  ): Promise<Order> {
     const store = this.db
       .prepare('SELECT * FROM stores WHERE id = ?')
       .get(input.storeId) as StoreRow | undefined;
@@ -361,13 +397,50 @@ export class OrdersService {
 
     const storeLoc = { lat: store.lat, lng: store.lng };
     const customerLoc = { lat: input.deliveryLat, lng: input.deliveryLng };
-    const tripDistanceKm = haversineDistanceKm(storeLoc, customerLoc);
     const detectedZone = this.zonesService?.detectZone(store.lat, store.lng) ?? null;
-    const baseFee = detectedZone?.baseFeeOverride ?? store.delivery_fee_base;
-    const surgeMultiplier = detectedZone?.surgeMultiplier ?? 1;
-    const deliveryFee = Math.round(
-      calculateDeliveryFee(tripDistanceKm, baseFee) * surgeMultiplier
-    );
+
+    let tripDistanceKm = haversineDistanceKm(storeLoc, customerLoc);
+    let routeDurationMinutes = Math.max(2, Math.round((tripDistanceKm / 26) * 60));
+    let routeSource: 'osrm' | 'fallback_road' = 'fallback_road';
+    let routeGeometry: Array<[number, number]> | undefined;
+    let surgeMultiplier = detectedZone?.surgeMultiplier ?? 1;
+    let deliveryFee: number;
+    let pricingBreakdown: OrderPricingBreakdown;
+
+    if (this.pricingService) {
+      const estimate = await this.pricingService.estimateDelivery({
+        from: storeLoc,
+        to: customerLoc,
+        storeBaseFeeOverride: store.delivery_fee_base,
+        includeGeometry: true,
+      });
+      tripDistanceKm = estimate.route.distanceKm;
+      routeDurationMinutes = estimate.route.durationMinutes;
+      routeSource = estimate.route.source;
+      routeGeometry = estimate.route.geometry;
+      surgeMultiplier = estimate.breakdown.surgeMultiplier;
+      deliveryFee = estimate.breakdown.deliveryFeeEgp;
+      pricingBreakdown = estimate.breakdown;
+    } else {
+      const baseFee = detectedZone?.baseFeeOverride ?? store.delivery_fee_base;
+      const roadDist = Math.round(tripDistanceKm * DEFAULT_PRICING_RULES.roadFallbackFactor * 100) / 100;
+      tripDistanceKm = roadDist;
+      deliveryFee = Math.round(calculateDeliveryFee(roadDist, baseFee) * surgeMultiplier);
+      pricingBreakdown = calculateDeliveryPriceFromDistance(
+        {
+          distanceKm: roadDist,
+          durationMinutes: routeDurationMinutes,
+          straightLineKm: haversineDistanceKm(storeLoc, customerLoc),
+          source: 'fallback_road',
+        },
+        DEFAULT_PRICING_RULES,
+        {
+          storeBaseFeeOverride: baseFee,
+          surgeMultiplier,
+        }
+      );
+      pricingBreakdown.deliveryFeeEgp = deliveryFee;
+    }
     const tipAmount = Math.max(0, Math.min(200, Math.round((input.tipAmount ?? 0) * 100) / 100));
     const paymentMethod: PaymentMethod = input.paymentMethod ?? 'cash';
 
@@ -429,10 +502,11 @@ export class OrdersService {
       }
     }
 
-    const candidates = this.geoService.findNearestDrivers(storeLoc, customerLoc, {
+    const candidates = await this.geoService.findNearestDriversByRoute(storeLoc, customerLoc, {
       heavyOrder,
       basePrepMinutes: store.prep_minutes,
       limit: 5,
+      roadFallbackFactor: this.pricingService?.getRules().roadFallbackFactor,
     });
 
     const chosen = candidates[0] ?? null;
@@ -488,8 +562,10 @@ export class OrdersService {
           delivery_address, delivery_lat, delivery_lng, delivery_details_json,
           payment_method, payment_status, payment_reference, instapay_sender, tip_amount, surge_multiplier, zone_id, scheduled_for,
           notes, rejected_driver_ids_json, dispatch_score_json,
-          timeline_json, ai_assisted, eta_minutes, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?)
+          timeline_json, ai_assisted, eta_minutes,
+          route_distance_km, route_duration_minutes, route_source, route_geometry_json, pricing_breakdown_json,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       .run(
         id,
@@ -520,6 +596,11 @@ export class OrdersService {
         JSON.stringify(timeline),
         input.aiAssisted ? 1 : 0,
         etaMinutes,
+        tripDistanceKm,
+        routeDurationMinutes,
+        routeSource,
+        routeGeometry ? JSON.stringify(routeGeometry) : null,
+        JSON.stringify(pricingBreakdown),
         now,
         now
       );
@@ -567,7 +648,7 @@ export class OrdersService {
     return created;
   }
 
-  respondToAssignment(orderId: string, driverId: string, accept: boolean): Order {
+  async respondToAssignment(orderId: string, driverId: string, accept: boolean): Promise<Order> {
     const order = this.getOrderById(orderId);
     if (!order) {
       throw new Error('Order not found');
@@ -613,10 +694,11 @@ export class OrdersService {
       0
     );
 
-    const candidates = this.geoService.findNearestDrivers(storeLoc, customerLoc, {
+    const candidates = await this.geoService.findNearestDriversByRoute(storeLoc, customerLoc, {
       excludeDriverIds: nextRejected,
       heavyOrder: totalWeight > 5,
       limit: 5,
+      roadFallbackFactor: this.pricingService?.getRules().roadFallbackFactor,
     });
 
     const nextDriver = candidates[0] ?? null;
@@ -769,7 +851,10 @@ export class OrdersService {
       this.walletService?.awardLoyaltyPoints(order.customerId, earnedPoints, orderId);
 
       if (order.driverId) {
-        const driverCredit = order.deliveryFee + (order.tipAmount ?? 0);
+        const ledgerResult = this.accountingService?.recordOrderDelivered(order);
+        const driverCredit =
+          ledgerResult?.driverTotalCredit ??
+          order.deliveryFee + (order.tipAmount ?? 0);
         const remainingActive = (
           this.db
             .prepare(`

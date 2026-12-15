@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   BarChart3,
   Bot,
+  Calculator,
   CheckCircle2,
   Compass,
   Cpu,
@@ -65,6 +66,7 @@ import {
   type WalletTopUpRequest,
 } from '@carto/shared';
 import { apiRequest } from './api';
+import { AccountingPricingPanel } from './components/AccountingPricingPanel';
 import { CartoMap, type MapMarker } from './components/CartoMap';
 import { InstallAppButton } from './components/InstallAppButton';
 
@@ -76,6 +78,7 @@ type AdminTab =
   | 'drivers'
   | 'zones'
   | 'analytics'
+  | 'accounting'
   | 'promos'
   | 'architecture'
   | 'settings';
@@ -125,6 +128,7 @@ export default function App() {
     surgeMultiplier: 1.0,
   });
   const [eventLogs, setEventLogs] = useState<LiveEventLog[]>([]);
+  const [accountingRefreshTick, setAccountingRefreshTick] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
 
   // Production Settings: Multi-API AI Key Pool, Top-Up Queue, Receiving Config, Merchants & Security
@@ -445,6 +449,11 @@ export default function App() {
         ...prev.filter((t) => t.id !== topup.id),
       ]);
       pushEvent(`💳 Top-up ${topup.id}: ${topup.status} (${topup.amount} EGP)`);
+    });
+
+    socket.on('accounting:updated', () => {
+      setAccountingRefreshTick((n) => n + 1);
+      pushEvent('🧮 Driver ledger / settlement updated');
     });
 
     return () => {
@@ -1697,6 +1706,7 @@ export default function App() {
               { id: 'drivers', labelAr: `الدليفري (${drivers.length})`, labelEn: `Drivers (${drivers.length})`, icon: Truck },
               { id: 'zones', labelAr: `المناطق والذروة (${zones.length})`, labelEn: `Zones & Surge (${zones.length})`, icon: Zap },
               { id: 'analytics', labelAr: 'التحليلات والمدفوعات', labelEn: 'Analytics & Payouts', icon: BarChart3 },
+              { id: 'accounting', labelAr: 'محرك الأسعار والحسابات', labelEn: 'Pricing & Settlements', icon: Calculator },
               { id: 'promos', labelAr: 'أكواد الخصم', labelEn: 'Promo Codes', icon: Tag },
               {
                 id: 'settings',
@@ -2757,6 +2767,17 @@ export default function App() {
               )}
             </div>
           </div>
+        )}
+
+        {/* PRICING ENGINE, DRIVER LEDGER & WEEKLY/MONTHLY SETTLEMENTS */}
+        {tab === 'accounting' && token && (
+          <AccountingPricingPanel
+            token={token}
+            lang={lang}
+            stores={stores}
+            onNotify={showToast}
+            refreshSignal={accountingRefreshTick}
+          />
         )}
 
         {/* ARCHITECTURE */}

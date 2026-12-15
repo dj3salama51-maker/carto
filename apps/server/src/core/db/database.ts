@@ -394,6 +394,53 @@ export function initSchema(db: DatabaseSync): void {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS driver_settlements (
+      id TEXT PRIMARY KEY,
+      driver_id TEXT NOT NULL,
+      cycle TEXT NOT NULL CHECK(cycle IN ('weekly', 'monthly', 'custom')),
+      period_start TEXT NOT NULL,
+      period_end TEXT NOT NULL,
+      order_count INTEGER NOT NULL DEFAULT 0,
+      total_road_km REAL NOT NULL DEFAULT 0,
+      gross_delivery_fees_egp REAL NOT NULL DEFAULT 0,
+      driver_earnings_egp REAL NOT NULL DEFAULT 0,
+      tips_total_egp REAL NOT NULL DEFAULT 0,
+      cash_collected_egp REAL NOT NULL DEFAULT 0,
+      platform_commission_egp REAL NOT NULL DEFAULT 0,
+      adjustments_net_egp REAL NOT NULL DEFAULT 0,
+      net_settlement_egp REAL NOT NULL DEFAULT 0,
+      direction TEXT NOT NULL DEFAULT 'balanced',
+      method TEXT NOT NULL DEFAULT 'instapay',
+      reference_code TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'completed',
+      created_by TEXT NOT NULL DEFAULT 'admin',
+      created_at TEXT NOT NULL,
+      FOREIGN KEY(driver_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS driver_ledger_transactions (
+      id TEXT PRIMARY KEY,
+      driver_id TEXT NOT NULL,
+      order_id TEXT,
+      settlement_id TEXT,
+      type TEXT NOT NULL CHECK(type IN ('delivery_earning', 'tip_earning', 'cash_collected', 'bonus', 'deduction', 'settlement_payout')),
+      amount_egp REAL NOT NULL DEFAULT 0,
+      gross_delivery_fee_egp REAL NOT NULL DEFAULT 0,
+      platform_commission_egp REAL NOT NULL DEFAULT 0,
+      cash_collected_egp REAL NOT NULL DEFAULT 0,
+      distance_km REAL NOT NULL DEFAULT 0,
+      description_ar TEXT NOT NULL,
+      description_en TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'unsettled' CHECK(status IN ('unsettled', 'settled')),
+      created_at TEXT NOT NULL,
+      FOREIGN KEY(driver_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_ledger_driver_status_created ON driver_ledger_transactions(driver_id, status, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_ledger_order ON driver_ledger_transactions(order_id);
+    CREATE INDEX IF NOT EXISTS idx_settlements_driver_created ON driver_settlements(driver_id, created_at DESC);
+
     -- Production composite indexes for million-row scalability
     CREATE INDEX IF NOT EXISTS idx_stores_geo ON stores(is_open, category, lat, lng);
     CREATE INDEX IF NOT EXISTS idx_products_store_avail ON products(store_id, is_available, popular);
@@ -448,6 +495,11 @@ export function initSchema(db: DatabaseSync): void {
   ensureColumn(db, 'orders', 'payment_status', "TEXT NOT NULL DEFAULT 'unpaid'");
   ensureColumn(db, 'orders', 'payment_reference', 'TEXT');
   ensureColumn(db, 'orders', 'instapay_sender', 'TEXT');
+  ensureColumn(db, 'orders', 'route_distance_km', 'REAL');
+  ensureColumn(db, 'orders', 'route_duration_minutes', 'INTEGER');
+  ensureColumn(db, 'orders', 'route_source', "TEXT NOT NULL DEFAULT 'fallback_road'");
+  ensureColumn(db, 'orders', 'route_geometry_json', 'TEXT');
+  ensureColumn(db, 'orders', 'pricing_breakdown_json', 'TEXT');
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_orders_payment_ref ON orders(payment_reference);
     CREATE INDEX IF NOT EXISTS idx_orders_payment_method ON orders(payment_method, payment_status, created_at DESC);

@@ -8,7 +8,13 @@ import {
   type AIApiKeyRecord,
   type AIChatResponse,
   type AvailableAIModelOption,
+  type DeliveryPriceEstimate,
+  type DeliveryPricingRules,
+  type DriverAccountSummary,
+  type DriverLedgerTransaction,
   type DriverProfile,
+  type DriverSettlement,
+  type DriverSettlementPreview,
   type GeocodeResult,
   type InstaPayWebhookResult,
   type Order,
@@ -27,6 +33,7 @@ import {
 import { createApp } from '../app.js';
 import { config } from '../core/config.js';
 import { LocalSmartAIProvider } from '../modules/ai/local.provider.js';
+import { RoutingService } from '../modules/geo/routing.service.js';
 
 describe('Carto Core Geo & Scoring', () => {
   it('computes realistic haversine distance and scores closer driver higher', () => {
@@ -1859,5 +1866,319 @@ describe('Carto Production Readiness & Multi-API AI Pool', () => {
       stores: Store[];
     };
     assert.equal(storesAfterRestore.stores.length, originalStoreCount);
+  });
+
+  it('parses OSRM driving road routes with GeoJSON geometry and caches/falls back gracefully', async () => {
+    let fetchCalls = 0;
+    const mockFetch: typeof fetch = async () => {
+      fetchCalls++;
+      return new Response(
+        JSON.stringify({
+          code: 'Ok',
+          routes: [
+            {
+              distance: 5400,
+              duration: 780,
+              geometry: {
+                coordinates: [
+                  [31.2357, 30.0444],
+                  [31.245, 30.052],
+                  [31.258, 30.061],
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+
+    const routing = new RoutingService({ enableExternal: true, fetchFn: mockFetch });
+    const route = await routing.getDrivingRoute(
+      { lat: 30.0444, lng: 31.2357 },
+      { lat: 30.061, lng: 31.258 }
+    );
+    assert.equal(route.source, 'osrm');
+    assert.equal(route.distanceKm, 5.4);
+    assert.equal(route.durationMinutes, 13);
+    assert.equal(route.geometry?.length, 3);
+    assert.deepEqual(route.geometry?.[0], [30.0444, 31.2357]);
+
+    // Second call hits cache (no extra network call)
+    const cached = await routing.getDrivingRoute(
+      { lat: 30.0444, lng: 31.2357 },
+      { lat: 30.061, lng: 31.258 }
+    );
+    assert.equal(cached.distanceKm, 5.4);
+    assert.equal(fetchCalls, 1);
+
+    // Offline fallback uses road multiplier > straight-line haversine
+    const offlineRouting = new RoutingService({
+      enableExternal: true,
+      fetchFn: async () => {
+        throw new Error('offline');
+      },
+    });
+    const fallbackRoute = await offlineRouting.getDrivingRoute(
+      { lat: 30.0444, lng: 31.2357 },
+      { lat: 30.061, lng: 31.258 },
+      1.35
+    );
+    assert.equal(fallbackRoute.source, 'fallback_road');
+    assert.ok(fallbackRoute.distanceKm > fallbackRoute.straightLineKm);
+  });
+
+  it('supports Admin pricing rules, road-distance fee estimation, driver ledger & weekly/monthly settlements', async () => {
+    const adminLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: config.adminEmail,
+        password: 'NewAdminPass!2026',
+      }),
+    });
+    const freshAdminToken = ((await adminLogin.json()) as { token: string }).token;
+
+    // 1. Update Admin Pricing Rules
+    const updateRulesRes = await fetch(`${baseUrl}/api/admin/pricing/rules`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${freshAdminToken}`,
+      },
+      body: JSON.stringify({
+        baseFeeEgp: 20,
+        includedBaseKm: 2,
+        perKmFeeEgp: 5,
+        minFeeEgp: 20,
+        maxFeeEgp: 150,
+        driverSharePct: 80,
+        driverFixedBonusEgp: 0,
+        roadFallbackFactor: 1.3,
+        settlementCycleDefault: 'weekly',
+      }),
+    });
+    assert.equal(updateRulesRes.status, 200);
+    const rulesJson = (await updateRulesRes.json()) as { rules: DeliveryPricingRules };
+    assert.equal(rulesJson.rules.baseFeeEgp, 20);
+    assert.equal(rulesJson.rules.driverSharePct, 80);
+
+    // 2. Estimate delivery price via road route engine
+    const storesJson = (await (await fetch(`${baseUrl}/api/stores`)).json()) as {
+      stores: Store[];
+    };
+    const store = storesJson.stores[0];
+    assert.ok(store);
+
+    const estRes = await fetch(`${baseUrl}/api/pricing/estimate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        storeId: store.id,
+        toLat: store.lat + 0.04,
+        toLng: store.lng + 0.04,
+        includeGeometry: true,
+      }),
+    });
+    assert.equal(estRes.status, 200);
+    const { estimate } = (await estRes.json()) as { estimate: DeliveryPriceEstimate };
+    assert.ok(estimate.route.distanceKm > estimate.route.straightLineKm);
+    assert.ok(estimate.breakdown.deliveryFeeEgp >= 20);
+    assert.equal(
+      Math.round((estimate.breakdown.driverPayoutEgp + estimate.breakdown.platformFeeEgp) * 100) / 100,
+      estimate.breakdown.deliveryFeeEgp
+    );
+
+    // 3. Place & deliver a Cash (COD) order, then verify driver ledger entries & weekly settlement
+    const storeDetail = (await (await fetch(`${baseUrl}/api/stores/${store.id}`)).json()) as {
+      products: Product[];
+    };
+    const prod = storeDetail.products.find((p) => p.isAvailable) ?? storeDetail.products[0];
+    assert.ok(prod);
+
+    const custLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'buyer@example.com',
+        password: 'Password123',
+      }),
+    });
+    assert.equal(custLogin.status, 200);
+    const custToken = ((await custLogin.json()) as { token: string }).token;
+
+    // Create a dedicated test driver via Admin API
+    const createDrvRes = await fetch(`${baseUrl}/api/admin/drivers`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${freshAdminToken}`,
+      },
+      body: JSON.stringify({
+        name: 'Accounting Rider',
+        email: 'accounting-rider@example.com',
+        password: 'Password123',
+        phone: '+201055443322',
+        vehicleType: 'motorcycle',
+        plateNumber: 'ACC-901',
+        lat: store.lat + 0.002,
+        lng: store.lng + 0.002,
+        isOnline: true,
+      }),
+    });
+    assert.equal(createDrvRes.status, 201);
+    const createdDrv = ((await createDrvRes.json()) as { driver: DriverProfile }).driver;
+
+    const drvLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'accounting-rider@example.com',
+        password: 'Password123',
+      }),
+    });
+    assert.equal(drvLogin.status, 200);
+    const drvJson = (await drvLogin.json()) as { token: string; user: UserProfile };
+    await fetch(`${baseUrl}/api/drivers/me/status`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${drvJson.token}`,
+      },
+      body: JSON.stringify({ isOnline: true, isAvailable: true }),
+    });
+    void createdDrv;
+
+    const createOrdRes = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${custToken}`,
+      },
+      body: JSON.stringify({
+        storeId: store.id,
+        items: [{ productId: prod.id, quantity: 1 }],
+        deliveryAddress: 'شارع النصر، القاهرة',
+        deliveryLat: store.lat + 0.025,
+        deliveryLng: store.lng + 0.02,
+        paymentMethod: 'cash',
+        tipAmount: 10,
+      }),
+    });
+    assert.equal(createOrdRes.status, 201);
+    const { order: codOrder } = (await createOrdRes.json()) as { order: Order };
+    assert.ok(codOrder.routeDistanceKm && codOrder.routeDistanceKm > 0);
+    assert.ok(codOrder.pricingBreakdown);
+    const assignedDriverId = codOrder.driverId ?? drvJson.user.id;
+
+    if (!codOrder.driverId) {
+      await fetch(`${baseUrl}/api/orders/${codOrder.id}/reassign`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${freshAdminToken}`,
+        },
+        body: JSON.stringify({ driverId: assignedDriverId }),
+      });
+    }
+
+    for (const status of ['accepted', 'preparing', 'picked_up', 'on_the_way', 'delivered']) {
+      const stRes = await fetch(`${baseUrl}/api/orders/${codOrder.id}/status`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${freshAdminToken}`,
+        },
+        body: JSON.stringify({ status }),
+      });
+      assert.equal(stRes.status, 200);
+    }
+
+    // 4. Add manual bonus adjustment
+    const adjRes = await fetch(`${baseUrl}/api/admin/accounting/adjustment`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${freshAdminToken}`,
+      },
+      body: JSON.stringify({
+        driverId: assignedDriverId,
+        type: 'bonus',
+        amountEgp: 25,
+        descriptionAr: 'حافز التزام بالوقت',
+      }),
+    });
+    assert.equal(adjRes.status, 201);
+
+    // 5. Inspect Driver Account Summary & Transactions
+    const ovRes = await fetch(`${baseUrl}/api/admin/accounting/overview`, {
+      headers: { Authorization: `Bearer ${freshAdminToken}` },
+    });
+    assert.equal(ovRes.status, 200);
+    const ovJson = (await ovRes.json()) as {
+      driverSummaries: DriverAccountSummary[];
+      recentTransactions: DriverLedgerTransaction[];
+    };
+    const drvSummary = ovJson.driverSummaries.find((d) => d.driverId === assignedDriverId);
+    assert.ok(drvSummary);
+    assert.ok(drvSummary.unsettledCashCollectedEgp >= codOrder.total);
+    assert.ok(drvSummary.unsettledEarningsEgp > 0);
+
+    // 6. Preview & Execute Weekly Settlement
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const previewRes = await fetch(`${baseUrl}/api/admin/accounting/settlements/preview`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${freshAdminToken}`,
+      },
+      body: JSON.stringify({
+        driverId: assignedDriverId,
+        cycle: 'weekly',
+        periodStart: '2020-01-01',
+        periodEnd: todayStr,
+        includeAllPrior: true,
+      }),
+    });
+    assert.equal(previewRes.status, 200);
+    const { preview } = (await previewRes.json()) as { preview: DriverSettlementPreview };
+    assert.ok(preview.transactionIds.length >= 3);
+
+    const settleRes = await fetch(`${baseUrl}/api/admin/accounting/settlements`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${freshAdminToken}`,
+      },
+      body: JSON.stringify({
+        driverId: assignedDriverId,
+        cycle: 'weekly',
+        periodStart: '2020-01-01',
+        periodEnd: todayStr,
+        includeAllPrior: true,
+        method: 'cash_handover',
+        referenceCode: 'WK-SETTLE-001',
+      }),
+    });
+    assert.equal(settleRes.status, 201);
+    const settledJson = (await settleRes.json()) as {
+      settlement: DriverSettlement;
+      settledTransactionCount: number;
+    };
+    assert.equal(settledJson.settlement.cycle, 'weekly');
+    assert.ok(settledJson.settledTransactionCount >= 3);
+
+    // After settlement, unsettled net balance must reset to 0 while transactions & settlement persist
+    const ovAfter = (await (
+      await fetch(`${baseUrl}/api/admin/accounting/overview`, {
+        headers: { Authorization: `Bearer ${freshAdminToken}` },
+      })
+    ).json()) as {
+      driverSummaries: DriverAccountSummary[];
+      settlements: DriverSettlement[];
+    };
+    const drvAfter = ovAfter.driverSummaries.find((d) => d.driverId === assignedDriverId)!;
+    assert.equal(drvAfter.netBalanceEgp, 0);
+    assert.ok(ovAfter.settlements.some((s) => s.id === settledJson.settlement.id));
   });
 });

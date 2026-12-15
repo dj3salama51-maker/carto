@@ -10,6 +10,8 @@ import { createSnapshotSyncManager } from './core/db/pgSync.js';
 import { seedDatabase } from './core/db/seed.js';
 import { EventBus } from './core/events.js';
 import { createRateLimiter } from './core/rateLimit.js';
+import { createAccountingRouter } from './modules/accounting/accounting.routes.js';
+import { AccountingService } from './modules/accounting/accounting.service.js';
 import { createAdminRouter } from './modules/admin/admin.routes.js';
 import { createAIRouter } from './modules/ai/ai.routes.js';
 import { AIService } from './modules/ai/ai.service.js';
@@ -17,6 +19,7 @@ import { createAuthRouter } from './modules/auth/auth.routes.js';
 import { createCatalogRouter } from './modules/catalog/catalog.routes.js';
 import { createGeoRouter } from './modules/geo/geo.routes.js';
 import { GeoService } from './modules/geo/geo.service.js';
+import { RoutingService } from './modules/geo/routing.service.js';
 import { createMerchantRouter } from './modules/merchant/merchant.routes.js';
 import { createNotificationsRouter } from './modules/notifications/notifications.routes.js';
 import { NotificationsService } from './modules/notifications/notifications.service.js';
@@ -24,6 +27,8 @@ import { createOrdersRouter } from './modules/orders/orders.routes.js';
 import { OrdersService } from './modules/orders/orders.service.js';
 import { createPreferencesRouter } from './modules/preferences/preferences.routes.js';
 import { PreferencesService } from './modules/preferences/preferences.service.js';
+import { createPricingRouter } from './modules/pricing/pricing.routes.js';
+import { PricingService } from './modules/pricing/pricing.service.js';
 import { createPromosRouter } from './modules/promos/promos.routes.js';
 import { PromosService } from './modules/promos/promos.service.js';
 import { createWalletRouter } from './modules/wallet/wallet.routes.js';
@@ -119,12 +124,20 @@ export function createApp(options?: CreateAppOptions) {
   });
   app.use('/api', createRateLimiter({ windowMs: 60_000, maxRequests: 600, keyPrefix: 'api' }));
 
-  const geoService = new GeoService(db, events);
+  const routingService = new RoutingService();
+  const geoService = new GeoService(db, events, routingService);
   const preferencesService = new PreferencesService(db, events);
   const promosService = new PromosService(db);
   const zonesService = new ZonesService(db, events);
   const notificationsService = new NotificationsService(db, events);
   const walletService = new WalletService(db, events);
+  const pricingService = new PricingService(db, routingService, zonesService);
+  const accountingService = new AccountingService(
+    db,
+    pricingService,
+    events,
+    notificationsService
+  );
   const ordersService = new OrdersService(
     db,
     geoService,
@@ -133,7 +146,9 @@ export function createApp(options?: CreateAppOptions) {
     events,
     zonesService,
     walletService,
-    notificationsService
+    notificationsService,
+    pricingService,
+    accountingService
   );
   const aiService = new AIService(db, preferencesService);
 
@@ -158,7 +173,9 @@ export function createApp(options?: CreateAppOptions) {
   });
 
   app.use('/api/auth', createAuthRouter(db));
-  app.use('/api', createCatalogRouter(db));
+  app.use('/api', createCatalogRouter(db, pricingService));
+  app.use('/api', createPricingRouter(db, pricingService));
+  app.use('/api', createAccountingRouter(accountingService, pricingService));
   app.use('/api', createPreferencesRouter(db, preferencesService));
   app.use('/api', createPromosRouter(promosService));
   app.use('/api', createGeoRouter(geoService));

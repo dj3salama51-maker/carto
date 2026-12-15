@@ -1,4 +1,6 @@
 import {
+  estimateEtaMinutes,
+  roundTo,
   scoreDriverCandidate,
   type Coordinates,
   type DriverMatchCandidate,
@@ -9,6 +11,7 @@ import {
 import type { CartoDb } from '../../core/db/database.js';
 import { DRIVER_OFFSETS, STORE_OFFSETS } from '../../core/db/seed.js';
 import type { EventBus } from '../../core/events.js';
+import type { RoutingService } from './routing.service.js';
 
 const LIVE_GPS_TTL_MS = 10 * 60 * 1000;
 
@@ -66,7 +69,8 @@ export function isFreshLiveGps(driver: Pick<DriverProfile, 'gpsSource' | 'lastLi
 export class GeoService {
   constructor(
     private readonly db: CartoDb,
-    private readonly events: EventBus
+    private readonly events: EventBus,
+    private readonly routingService?: RoutingService
   ) {}
 
   listDrivers(options?: { onlineOnly?: boolean; availableOnly?: boolean }): DriverProfile[] {
@@ -262,6 +266,76 @@ export class GeoService {
 
     scored.sort((a, b) => a.score - b.score);
     return scored.slice(0, options?.limit ?? 10);
+  }
+
+  /**
+   * Refines top nearest driver candidates using actual road route distances (driver -> store -> customer).
+   */
+  async findNearestDriversByRoute(
+    storeLoc: Coordinates,
+    customerLoc: Coordinates,
+    options?: {
+      excludeDriverIds?: string[];
+      heavyOrder?: boolean;
+      basePrepMinutes?: number;
+      limit?: number;
+      roadFallbackFactor?: number;
+    }
+  ): Promise<DriverMatchCandidate[]> {
+    const initial = this.findNearestDrivers(storeLoc, customerLoc, {
+      ...options,
+      limit: Math.max(5, options?.limit ?? 5),
+    });
+
+    if (!this.routingService || initial.length === 0) {
+      return initial.slice(0, options?.limit ?? 10);
+    }
+
+    const storeToCustRoute = await this.routingService.getDrivingRoute(
+      storeLoc,
+      customerLoc,
+      options?.roadFallbackFactor ?? 1.32
+    );
+
+    const refined = await Promise.all(
+      initial.slice(0, 5).map(async (c) => {
+        const toStoreRoute = await this.routingService!.getDrivingRoute(
+          { lat: c.lat, lng: c.lng },
+          storeLoc,
+          options?.roadFallbackFactor ?? 1.32
+        );
+        const totalTripKm = roundTo(
+          toStoreRoute.distanceKm + storeToCustRoute.distanceKm,
+          2
+        );
+        const ratingTieBreaker = roundTo(
+          (5 - Math.min(5, Math.max(0, c.rating))) * 0.05,
+          3
+        );
+        const heavyPenalty =
+          options?.heavyOrder && c.vehicleType === 'bicycle' ? 2.0 : 0;
+        const score = roundTo(
+          toStoreRoute.distanceKm + ratingTieBreaker + heavyPenalty,
+          3
+        );
+        const etaMinutes = estimateEtaMinutes(
+          totalTripKm,
+          c.vehicleType,
+          options?.basePrepMinutes ?? 10
+        );
+
+        return {
+          ...c,
+          distanceToStoreKm: toStoreRoute.distanceKm,
+          totalTripKm,
+          etaMinutes,
+          score,
+        };
+      })
+    );
+
+    refined.sort((a, b) => a.score - b.score);
+    return refined.slice(0, options?.limit ?? 10);
   }
 
   /**

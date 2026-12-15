@@ -157,5 +157,10 @@ export function attachSocketServer(
     io.to(`user:${topup.userId}`).emit('topup:updated', topup);
   });
 
+  events.on('accounting:updated', (payload) => {
+    io.to('admin').emit('accounting:updated', payload);
+    io.to(`driver:${payload.driverId}`).emit('accounting:updated', payload);
+  });
+
   return io;
 }

@@ -273,6 +273,11 @@ export interface Order {
   ratingGiven: OrderReview | null;
   aiAssisted: boolean;
   etaMinutes: number;
+  routeDistanceKm?: number;
+  routeDurationMinutes?: number;
+  routeSource?: 'osrm' | 'fallback_road';
+  routeGeometry?: Array<[number, number]>;
+  pricingBreakdown?: OrderPricingBreakdown | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -558,4 +563,155 @@ export interface ExecutiveAnalytics {
     totalEarnings: number;
     rating: number;
   }>;
+}
+
+export interface DeliveryPricingRules {
+  baseFeeEgp: number;
+  includedBaseKm: number;
+  perKmFeeEgp: number;
+  minFeeEgp: number;
+  maxFeeEgp: number;
+  driverSharePct: number;
+  driverFixedBonusEgp: number;
+  roadFallbackFactor: number;
+  applyStoreBaseOverride: boolean;
+  settlementCycleDefault: 'weekly' | 'monthly';
+  updatedAt?: string;
+}
+
+export interface RouteDistanceResult {
+  distanceKm: number;
+  durationMinutes: number;
+  straightLineKm: number;
+  source: 'osrm' | 'fallback_road';
+  geometry?: Array<[number, number]>;
+}
+
+export interface OrderPricingBreakdown {
+  routeDistanceKm: number;
+  routeDurationMinutes: number;
+  straightLineKm: number;
+  routeSource: 'osrm' | 'fallback_road';
+  baseFeeEgp: number;
+  includedBaseKm: number;
+  extraKm: number;
+  perKmFeeEgp: number;
+  distanceFeeEgp: number;
+  surgeMultiplier: number;
+  deliveryFeeEgp: number;
+  driverSharePct: number;
+  driverPayoutEgp: number;
+  platformFeeEgp: number;
+}
+
+export interface DeliveryPriceEstimate {
+  route: RouteDistanceResult;
+  breakdown: OrderPricingBreakdown;
+  zoneId: string | null;
+  zoneNameAr: string | null;
+  zoneNameEn: string | null;
+  rules: DeliveryPricingRules;
+}
+
+export type DriverLedgerTxType =
+  | 'delivery_earning'
+  | 'tip_earning'
+  | 'cash_collected'
+  | 'bonus'
+  | 'deduction'
+  | 'settlement_payout';
+
+export interface DriverLedgerTransaction {
+  id: string;
+  driverId: string;
+  driverName?: string;
+  orderId: string | null;
+  settlementId: string | null;
+  type: DriverLedgerTxType;
+  amountEgp: number;
+  grossDeliveryFeeEgp: number;
+  platformCommissionEgp: number;
+  cashCollectedEgp: number;
+  distanceKm: number;
+  descriptionAr: string;
+  descriptionEn: string;
+  status: 'unsettled' | 'settled';
+  createdAt: string;
+}
+
+export type SettlementCycle = 'weekly' | 'monthly' | 'custom';
+export type SettlementDirection =
+  | 'company_pays_driver'
+  | 'driver_pays_company'
+  | 'balanced';
+export type SettlementPaymentMethod =
+  | 'instapay'
+  | 'vodafone_cash'
+  | 'bank'
+  | 'cash_handover';
+
+export interface DriverAccountSummary {
+  driverId: string;
+  driverName: string;
+  phone: string;
+  vehicleType: VehicleType;
+  isOnline: boolean;
+  completedTrips: number;
+  totalRoadKm: number;
+  unsettledTxCount: number;
+  unsettledOrderCount: number;
+  unsettledEarningsEgp: number;
+  unsettledTipsEgp: number;
+  unsettledAdjustmentsEgp: number;
+  unsettledCashCollectedEgp: number;
+  unsettledPlatformFeeEgp: number;
+  netBalanceEgp: number;
+  direction: SettlementDirection;
+  lifetimeEarningsEgp: number;
+  lifetimeSettledEgp: number;
+  lastSettlementAt: string | null;
+}
+
+export interface DriverSettlementPreview {
+  driverId: string;
+  driverName: string;
+  cycle: SettlementCycle;
+  periodStart: string;
+  periodEnd: string;
+  transactionIds: string[];
+  orderCount: number;
+  totalRoadKm: number;
+  grossDeliveryFeesEgp: number;
+  driverEarningsEgp: number;
+  tipsTotalEgp: number;
+  cashCollectedEgp: number;
+  platformCommissionEgp: number;
+  adjustmentsNetEgp: number;
+  netSettlementEgp: number;
+  direction: SettlementDirection;
+}
+
+export interface DriverSettlement {
+  id: string;
+  driverId: string;
+  driverName: string;
+  cycle: SettlementCycle;
+  periodStart: string;
+  periodEnd: string;
+  orderCount: number;
+  totalRoadKm: number;
+  grossDeliveryFeesEgp: number;
+  driverEarningsEgp: number;
+  tipsTotalEgp: number;
+  cashCollectedEgp: number;
+  platformCommissionEgp: number;
+  adjustmentsNetEgp: number;
+  netSettlementEgp: number;
+  direction: SettlementDirection;
+  method: SettlementPaymentMethod;
+  referenceCode: string;
+  notes: string;
+  status: 'completed';
+  createdBy: string;
+  createdAt: string;
 }

@@ -51,6 +51,7 @@ import {
   type AIChatResponse,
   type AIRecommendation,
   type AppNotification,
+  type DeliveryPriceEstimate,
   type DeliveryZone,
   type DriverMatchCandidate,
   type GeocodeResult,
@@ -221,6 +222,7 @@ export default function App() {
   const [scheduleMode, setScheduleMode] = useState<'now' | 'later'>('now');
   const [scheduledFor, setScheduledFor] = useState<string>('');
   const [activeZone, setActiveZone] = useState<DeliveryZone | null>(null);
+  const [routeEstimate, setRouteEstimate] = useState<DeliveryPriceEstimate | null>(null);
   const [orderNotes, setOrderNotes] = useState('');
 
   // Phase 3 & Production: Wallet, Real Top-Up Requests, Loyalty & Notifications
@@ -913,18 +915,54 @@ export default function App() {
     [cartItems]
   );
 
+  useEffect(() => {
+    if (!token || !cartStore) {
+      setRouteEstimate(null);
+      return;
+    }
+    let cancelled = false;
+    apiRequest<{ estimate: DeliveryPriceEstimate }>(
+      '/api/pricing/estimate',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          storeId: cartStore.id,
+          toLat: gps.lat,
+          toLng: gps.lng,
+          includeGeometry: false,
+        }),
+      },
+      token
+    )
+      .then((res) => {
+        if (!cancelled) setRouteEstimate(res.estimate);
+      })
+      .catch(() => {
+        if (!cancelled) setRouteEstimate(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [token, cartStore, gps.lat, gps.lng]);
+
   const cartDistanceKm = useMemo(() => {
+    if (routeEstimate?.route?.distanceKm != null) {
+      return routeEstimate.route.distanceKm;
+    }
     if (!cartStore) return 0;
     return haversineDistanceKm(
       { lat: cartStore.lat, lng: cartStore.lng },
       { lat: gps.lat, lng: gps.lng }
     );
-  }, [cartStore, gps.lat, gps.lng]);
+  }, [cartStore, gps.lat, gps.lng, routeEstimate]);
 
   const cartDeliveryFee = useMemo(() => {
+    if (routeEstimate?.breakdown?.deliveryFeeEgp != null) {
+      return routeEstimate.breakdown.deliveryFeeEgp;
+    }
     if (!cartStore) return 0;
     return calculateDeliveryFee(cartDistanceKm, cartStore.deliveryFeeBase);
-  }, [cartStore, cartDistanceKm]);
+  }, [cartStore, cartDistanceKm, routeEstimate]);
 
   const handleValidatePromo = async (codeOverride?: string) => {
     const code = (codeOverride ?? promoInput).trim().toUpperCase();
@@ -1206,8 +1244,11 @@ export default function App() {
   }
 
   const cartCount = cartItems.reduce((sum, i) => sum + i.quantity, 0);
-  const surgeMultiplier = activeZone?.surgeMultiplier ?? 1;
-  const surgedDeliveryFee = Math.round(cartDeliveryFee * surgeMultiplier);
+  const surgeMultiplier =
+    routeEstimate?.breakdown?.surgeMultiplier ?? activeZone?.surgeMultiplier ?? 1;
+  const surgedDeliveryFee = routeEstimate?.breakdown
+    ? routeEstimate.breakdown.deliveryFeeEgp
+    : Math.round(cartDeliveryFee * surgeMultiplier);
   const effectiveTotal = Math.max(
     0,
     cartSubtotal + surgedDeliveryFee + tipAmount - (appliedPromo?.discountAmount ?? 0)
@@ -1318,6 +1359,9 @@ export default function App() {
     });
     trackingLine.push([trackedOrder.deliveryLat, trackedOrder.deliveryLng]);
 
+    if (trackedOrder.routeGeometry && trackedOrder.routeGeometry.length >= 2) {
+      trackingLine.splice(0, trackingLine.length, ...trackedOrder.routeGeometry);
+    }
     if (trackedOrder.driverId) {
       const livePos = liveDriverPos[trackedOrder.driverId];
       const dLat = livePos?.lat ?? trackedOrder.driverLat;
@@ -2617,10 +2661,19 @@ export default function App() {
                     </span>
                   </div>
                   <div className="flex justify-between text-slate-600">
-                    <span>
-                      {t.deliveryFee}
-                      {surgeMultiplier > 1 ? ` (⚡ ${surgeMultiplier}x)` : ''}
-                    </span>
+                    <div>
+                      <span>
+                        {t.deliveryFee}
+                        {surgeMultiplier > 1 ? ` (⚡ ${surgeMultiplier}x)` : ''}
+                      </span>
+                      {routeEstimate && (
+                        <div className="text-[10px] text-teal-700 font-bold">
+                          🛣️ {routeEstimate.route.distanceKm} {t.km}{' '}
+                          {lang === 'ar' ? 'مسار فعلي' : 'road route'} • ~
+                          {routeEstimate.route.durationMinutes} {t.min}
+                        </div>
+                      )}
+                    </div>
                     <span>
                       {surgedDeliveryFee} {t.egp}
                     </span>

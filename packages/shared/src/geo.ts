@@ -1,4 +1,10 @@
-import type { Coordinates, VehicleType } from './types.js';
+import type {
+  Coordinates,
+  DeliveryPricingRules,
+  OrderPricingBreakdown,
+  RouteDistanceResult,
+  VehicleType,
+} from './types.js';
 
 const EARTH_RADIUS_KM = 6371;
 
@@ -50,12 +56,79 @@ export function estimateEtaMinutes(
   return Math.max(8, Math.round(basePrepMinutes + travelMinutes));
 }
 
+export const DEFAULT_PRICING_RULES: DeliveryPricingRules = {
+  baseFeeEgp: 15,
+  includedBaseKm: 2,
+  perKmFeeEgp: 4,
+  minFeeEgp: 15,
+  maxFeeEgp: 0,
+  driverSharePct: 80,
+  driverFixedBonusEgp: 0,
+  roadFallbackFactor: 1.32,
+  applyStoreBaseOverride: false,
+  settlementCycleDefault: 'weekly',
+};
+
 /**
- * Calculates distance-based delivery fee.
+ * Calculates distance-based delivery fee (legacy quick helper).
  */
 export function calculateDeliveryFee(distanceKm: number, baseFee = 15): number {
   const fee = baseFee + Math.max(0, distanceKm) * 4;
   return Math.round(fee);
+}
+
+/**
+ * Calculates full delivery fee and driver/platform commission split from road distance & admin rules.
+ */
+export function calculateDeliveryPriceFromDistance(
+  route: Pick<RouteDistanceResult, 'distanceKm' | 'durationMinutes' | 'straightLineKm' | 'source'>,
+  rules: DeliveryPricingRules,
+  options?: {
+    storeBaseFeeOverride?: number | null;
+    zoneBaseFeeOverride?: number | null;
+    surgeMultiplier?: number;
+  }
+): OrderPricingBreakdown {
+  const safeBase =
+    options?.zoneBaseFeeOverride ??
+    (rules.applyStoreBaseOverride && options?.storeBaseFeeOverride != null
+      ? options.storeBaseFeeOverride
+      : rules.baseFeeEgp);
+
+  const includedKm = Math.max(0, rules.includedBaseKm);
+  const extraKm = Math.max(0, roundTo(route.distanceKm - includedKm, 2));
+  const distanceFeeEgp = roundTo(extraKm * Math.max(0, rules.perKmFeeEgp), 2);
+  const surgeMultiplier = Math.max(1, options?.surgeMultiplier ?? 1);
+  const rawFee = Math.round((safeBase + distanceFeeEgp) * surgeMultiplier);
+
+  const minApplied = Math.max(Math.max(0, rules.minFeeEgp), rawFee);
+  const deliveryFeeEgp =
+    rules.maxFeeEgp > 0 ? Math.min(rules.maxFeeEgp, minApplied) : minApplied;
+
+  const shareRatio = Math.min(1, Math.max(0, rules.driverSharePct / 100));
+  const driverDeliveryShare = roundTo(deliveryFeeEgp * shareRatio, 2);
+  const driverPayoutEgp = roundTo(
+    driverDeliveryShare + Math.max(0, rules.driverFixedBonusEgp),
+    2
+  );
+  const platformFeeEgp = roundTo(Math.max(0, deliveryFeeEgp - driverDeliveryShare), 2);
+
+  return {
+    routeDistanceKm: roundTo(route.distanceKm, 2),
+    routeDurationMinutes: Math.max(1, Math.round(route.durationMinutes)),
+    straightLineKm: roundTo(route.straightLineKm, 2),
+    routeSource: route.source,
+    baseFeeEgp: safeBase,
+    includedBaseKm: includedKm,
+    extraKm,
+    perKmFeeEgp: rules.perKmFeeEgp,
+    distanceFeeEgp,
+    surgeMultiplier,
+    deliveryFeeEgp,
+    driverSharePct: rules.driverSharePct,
+    driverPayoutEgp,
+    platformFeeEgp,
+  };
 }
 
 export interface DriverScoreInput {

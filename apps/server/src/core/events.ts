@@ -4,6 +4,7 @@ import type {
   DeliveryZone,
   DriverPayout,
   DriverProfile,
+  DriverSettlement,
   Order,
   OrderMessage,
   UserPreferences,
@@ -36,6 +37,7 @@ export interface CartoEvents {
   'zone:updated': { zone: DeliveryZone | null; deletedZoneId?: string };
   'payout:updated': { payout: DriverPayout };
   'topup:updated': { topup: WalletTopUpRequest };
+  'accounting:updated': { driverId: string; settlement?: DriverSettlement };
 }
 
 export type ExternalEventPublisher = <K extends keyof CartoEvents>(

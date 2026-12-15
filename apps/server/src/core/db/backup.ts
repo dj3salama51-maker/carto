@@ -15,6 +15,8 @@ export const BACKUP_TABLES = [
   'wallet_transactions',
   'wallet_topup_requests',
   'driver_payouts',
+  'driver_settlements',
+  'driver_ledger_transactions',
   'orders',
   'order_messages',
   'order_reviews',

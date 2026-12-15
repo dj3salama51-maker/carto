@@ -8,6 +8,7 @@ import {
   type StoreCategory,
 } from '@carto/shared';
 import type { CartoDb } from '../../core/db/database.js';
+import type { PricingService } from '../pricing/pricing.service.js';
 
 export interface StoreRow {
   id: string;
@@ -122,10 +123,13 @@ export function mapProductRow(
   return product;
 }
 
-export function createCatalogRouter(db: CartoDb): Router {
+export function createCatalogRouter(
+  db: CartoDb,
+  pricingService?: PricingService
+): Router {
   const router = Router();
 
-  router.get('/stores', (req, res) => {
+  router.get('/stores', async (req, res) => {
     const category = typeof req.query.category === 'string' ? req.query.category : '';
     const search = typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : '';
     const lat = Number(req.query.lat);
@@ -173,11 +177,35 @@ export function createCatalogRouter(db: CartoDb): Router {
       .prepare(`SELECT * FROM stores ${whereSql} ${orderSql} LIMIT ? OFFSET ?`)
       .all(...params, ...orderParams, limit, offset) as unknown as StoreRow[];
 
-    const stores = rows.map((row) => mapStoreRow(row, coords));
+    const stores = await Promise.all(
+      rows.map(async (row, idx) => {
+        const mapped = mapStoreRow(row, coords);
+        if (coords && pricingService && idx < 6) {
+          try {
+            const est = await pricingService.estimateDelivery({
+              from: { lat: row.lat, lng: row.lng },
+              to: coords,
+              storeBaseFeeOverride: row.delivery_fee_base,
+              includeGeometry: false,
+            });
+            mapped.distanceKm = est.route.distanceKm;
+            mapped.etaMinutes = estimateEtaMinutes(
+              est.route.distanceKm,
+              'motorcycle',
+              row.prep_minutes
+            );
+            mapped.estimatedDeliveryFee = est.breakdown.deliveryFeeEgp;
+          } catch {
+            // keep fallback from mapStoreRow
+          }
+        }
+        return mapped;
+      })
+    );
     res.json({ stores, page, limit });
   });
 
-  router.get('/stores/:id', (req, res) => {
+  router.get('/stores/:id', async (req, res) => {
     const lat = Number(req.query.lat);
     const lng = Number(req.query.lng);
     const coords =
@@ -196,8 +224,29 @@ export function createCatalogRouter(db: CartoDb): Router {
       .prepare('SELECT * FROM products WHERE store_id = ? ORDER BY popular DESC, rating DESC')
       .all(req.params.id) as unknown as ProductRow[];
 
+    const store = mapStoreRow(storeRow, coords);
+    if (coords && pricingService) {
+      try {
+        const est = await pricingService.estimateDelivery({
+          from: { lat: storeRow.lat, lng: storeRow.lng },
+          to: coords,
+          storeBaseFeeOverride: storeRow.delivery_fee_base,
+          includeGeometry: false,
+        });
+        store.distanceKm = est.route.distanceKm;
+        store.etaMinutes = estimateEtaMinutes(
+          est.route.distanceKm,
+          'motorcycle',
+          storeRow.prep_minutes
+        );
+        store.estimatedDeliveryFee = est.breakdown.deliveryFeeEgp;
+      } catch {
+        // fallback already set
+      }
+    }
+
     res.json({
-      store: mapStoreRow(storeRow, coords),
+      store,
       products: productRows.map((p) => mapProductRow(p)),
     });
   });

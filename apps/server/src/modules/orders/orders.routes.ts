@@ -86,7 +86,7 @@ export function createOrdersRouter(ordersService: OrdersService): Router {
     '/orders',
     requireAuth,
     requireRole('customer', 'admin'),
-    (req: AuthenticatedRequest, res) => {
+    async (req: AuthenticatedRequest, res) => {
       const parsed = createOrderSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ error: 'Invalid order payload', details: parsed.error.flatten() });
@@ -94,7 +94,7 @@ export function createOrdersRouter(ordersService: OrdersService): Router {
       }
 
       try {
-        const order = ordersService.createOrder(req.auth!.userId, parsed.data);
+        const order = await ordersService.createOrder(req.auth!.userId, parsed.data);
         res.status(201).json({ order });
       } catch (err) {
         res.status(400).json({ error: (err as Error).message });
@@ -140,7 +140,7 @@ export function createOrdersRouter(ordersService: OrdersService): Router {
     '/orders/:id/respond',
     requireAuth,
     requireRole('driver'),
-    (req: AuthenticatedRequest, res) => {
+    async (req: AuthenticatedRequest, res) => {
       const parsed = respondSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ error: 'Invalid respond payload' });
@@ -148,7 +148,7 @@ export function createOrdersRouter(ordersService: OrdersService): Router {
       }
 
       try {
-        const order = ordersService.respondToAssignment(
+        const order = await ordersService.respondToAssignment(
           String(req.params.id),
           req.auth!.userId,
           parsed.data.accept
