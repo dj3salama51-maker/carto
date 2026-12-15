@@ -82,6 +82,12 @@ type AdminTab =
 
 const SOCKET_URL = import.meta.env.VITE_API_URL ?? '';
 
+const PROVIDER_MODEL_PRESETS: Record<AIProviderType, string[]> = {
+  gemini: ['gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-pro'],
+  groq: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant', 'qwen/qwen3-32b', 'openai/gpt-oss-120b'],
+  openai: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1-mini', 'gpt-4.1'],
+};
+
 interface LiveEventLog {
   id: string;
   time: string;
@@ -133,10 +139,13 @@ export default function App() {
     label: '',
     provider: 'gemini',
     apiKey: '',
-    model: '',
+    model: PROVIDER_MODEL_PRESETS.gemini[0],
     priority: 1,
   });
   const [testingKeyId, setTestingKeyId] = useState<string | null>(null);
+  const [discoveredModels, setDiscoveredModels] = useState<Record<string, string[]>>({});
+  const [discoveringFor, setDiscoveringFor] = useState<string | null>(null);
+  const [customModelMode, setCustomModelMode] = useState(false);
   const [topupRequests, setTopupRequests] = useState<WalletTopUpRequest[]>([]);
   const [paymentConfigForm, setPaymentConfigForm] = useState({
     instapayHandle: '',
@@ -1064,9 +1073,10 @@ export default function App() {
         label: '',
         provider: aiKeyForm.provider,
         apiKey: '',
-        model: '',
+        model: PROVIDER_MODEL_PRESETS[aiKeyForm.provider][0],
         priority: 1,
       });
+      setCustomModelMode(false);
       loadAll();
       showToast(
         lang === 'ar'
@@ -1080,7 +1090,7 @@ export default function App() {
 
   const handleToggleAiKey = async (
     id: string,
-    patch: { isActive?: boolean; clearCooldown?: boolean }
+    patch: { isActive?: boolean; clearCooldown?: boolean; model?: string }
   ) => {
     if (!token) return;
     try {
@@ -1090,9 +1100,58 @@ export default function App() {
         token
       );
       setAiKeys((prev) => prev.map((k) => (k.id === id ? res.key : k)));
-      showToast(lang === 'ar' ? 'تم تحديث حالة المفتاح' : 'AI key updated');
+      showToast(
+        patch.model
+          ? lang === 'ar'
+            ? `تم تغيير الموديل إلى ${patch.model}`
+            : `Switched model to ${patch.model}`
+          : lang === 'ar'
+          ? 'تم تحديث حالة المفتاح'
+          : 'AI key updated'
+      );
     } catch (err) {
       showToast((err as Error).message);
+    }
+  };
+
+  const handleDiscoverModels = async (target: 'form' | AIApiKeyRecord) => {
+    if (!token) return;
+    const targetId = target === 'form' ? 'form' : target.id;
+    const payload =
+      target === 'form'
+        ? { provider: aiKeyForm.provider, apiKey: aiKeyForm.apiKey.trim() }
+        : { provider: target.provider, keyId: target.id };
+
+    if (target === 'form' && !aiKeyForm.apiKey.trim()) {
+      showToast(
+        lang === 'ar'
+          ? 'أدخل مفتاح الـ API أولاً لجلب الموديلات المتاحة'
+          : 'Enter API Key first to discover live models'
+      );
+      return;
+    }
+
+    setDiscoveringFor(targetId);
+    try {
+      const res = await apiRequest<{ models: string[] }>(
+        '/api/admin/ai-keys/discover-models',
+        { method: 'POST', body: JSON.stringify(payload) },
+        token
+      );
+      setDiscoveredModels((prev) => ({ ...prev, [targetId]: res.models }));
+      if (target === 'form' && res.models.length > 0) {
+        setAiKeyForm((prev) => ({ ...prev, model: res.models[0] }));
+        setCustomModelMode(false);
+      }
+      showToast(
+        lang === 'ar'
+          ? `✅ تم جلب ${res.models.length} موديل متاح من حسابك`
+          : `✅ Found ${res.models.length} available models`
+      );
+    } catch (err) {
+      showToast((err as Error).message);
+    } finally {
+      setDiscoveringFor(null);
     }
   };
 
@@ -2681,16 +2740,19 @@ export default function App() {
               >
                 <select
                   value={aiKeyForm.provider}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    const nextProv = e.target.value as AIProviderType;
+                    setCustomModelMode(false);
                     setAiKeyForm({
                       ...aiKeyForm,
-                      provider: e.target.value as AIProviderType,
-                    })
-                  }
+                      provider: nextProv,
+                      model: PROVIDER_MODEL_PRESETS[nextProv][0],
+                    });
+                  }}
                   className="px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"
                 >
                   <option value="gemini">Google Gemini</option>
-                  <option value="groq">Groq Cloud (Llama)</option>
+                  <option value="groq">Groq Cloud (Llama / Qwen)</option>
                   <option value="openai">OpenAI</option>
                 </select>
                 <input
@@ -2706,20 +2768,58 @@ export default function App() {
                   placeholder="API Key (AIza... / gsk_...)"
                   value={aiKeyForm.apiKey}
                   onChange={(e) => setAiKeyForm({ ...aiKeyForm, apiKey: e.target.value })}
-                  className="lg:col-span-2 px-3 py-2 rounded-xl border border-slate-200 bg-white font-mono"
-                />
-                <input
-                  placeholder={
-                    aiKeyForm.provider === 'gemini'
-                      ? 'gemini-2.0-flash'
-                      : aiKeyForm.provider === 'groq'
-                      ? 'llama-3.3-70b-versatile'
-                      : 'gpt-4o-mini'
-                  }
-                  value={aiKeyForm.model}
-                  onChange={(e) => setAiKeyForm({ ...aiKeyForm, model: e.target.value })}
                   className="px-3 py-2 rounded-xl border border-slate-200 bg-white font-mono"
                 />
+                <div className="lg:col-span-2 flex gap-1.5">
+                  {customModelMode ? (
+                    <input
+                      placeholder={PROVIDER_MODEL_PRESETS[aiKeyForm.provider][0]}
+                      value={aiKeyForm.model}
+                      onChange={(e) => setAiKeyForm({ ...aiKeyForm, model: e.target.value })}
+                      className="flex-1 px-3 py-2 rounded-xl border border-slate-200 bg-white font-mono"
+                    />
+                  ) : (
+                    <select
+                      value={aiKeyForm.model || PROVIDER_MODEL_PRESETS[aiKeyForm.provider][0]}
+                      onChange={(e) => {
+                        if (e.target.value === '__custom__') {
+                          setCustomModelMode(true);
+                          setAiKeyForm({ ...aiKeyForm, model: '' });
+                        } else {
+                          setAiKeyForm({ ...aiKeyForm, model: e.target.value });
+                        }
+                      }}
+                      className="flex-1 min-w-0 px-2.5 py-2 rounded-xl border border-slate-200 bg-white font-mono font-bold"
+                    >
+                      {Array.from(
+                        new Set([
+                          ...(discoveredModels.form ?? []),
+                          ...PROVIDER_MODEL_PRESETS[aiKeyForm.provider],
+                        ])
+                      ).map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))}
+                      <option value="__custom__">
+                        {lang === 'ar' ? '✏️ كتابة موديل مخصص...' : '✏️ Custom model ID...'}
+                      </option>
+                    </select>
+                  )}
+                  <button
+                    type="button"
+                    disabled={discoveringFor === 'form'}
+                    onClick={() => handleDiscoverModels('form')}
+                    title={lang === 'ar' ? 'جلب الموديلات المتاحة من المفتاح' : 'Fetch live models'}
+                    className="shrink-0 px-2.5 py-2 rounded-xl bg-sky-100 hover:bg-sky-200 text-sky-900 font-bold disabled:opacity-50"
+                  >
+                    {discoveringFor === 'form'
+                      ? '...'
+                      : lang === 'ar'
+                      ? 'جلب المتاح'
+                      : 'Fetch'}
+                  </button>
+                </div>
                 <div className="flex gap-2">
                   <input
                     type="number"
@@ -2773,7 +2873,45 @@ export default function App() {
                             </td>
                             <td className="py-2.5 font-bold">{k.label}</td>
                             <td className="py-2.5 font-mono text-slate-500">{k.maskedKey}</td>
-                            <td className="py-2.5 font-mono text-slate-600">{k.model}</td>
+                            <td className="py-2.5">
+                              <div className="flex items-center gap-1">
+                                <select
+                                  value={k.model}
+                                  onChange={(e) =>
+                                    handleToggleAiKey(k.id, {
+                                      model: e.target.value,
+                                      clearCooldown: true,
+                                    })
+                                  }
+                                  className="px-2 py-1 rounded-lg border border-slate-200 bg-white font-mono text-[11px] font-bold text-slate-700 max-w-[180px]"
+                                >
+                                  {Array.from(
+                                    new Set([
+                                      k.model,
+                                      ...(discoveredModels[k.id] ?? []),
+                                      ...PROVIDER_MODEL_PRESETS[k.provider],
+                                    ])
+                                  ).map((m) => (
+                                    <option key={m} value={m}>
+                                      {m}
+                                    </option>
+                                  ))}
+                                </select>
+                                <button
+                                  type="button"
+                                  disabled={discoveringFor === k.id}
+                                  onClick={() => handleDiscoverModels(k)}
+                                  title={
+                                    lang === 'ar'
+                                      ? 'تحديث قائمة الموديلات المتاحة لهذا المفتاح'
+                                      : 'Fetch available models for this key'
+                                  }
+                                  className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-bold shrink-0"
+                                >
+                                  {discoveringFor === k.id ? '...' : '🔄'}
+                                </button>
+                              </div>
+                            </td>
                             <td className="py-2.5">
                               <span className="font-bold text-emerald-700">{k.requestCount} req</span>
                               {' / '}

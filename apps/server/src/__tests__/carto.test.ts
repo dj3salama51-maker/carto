@@ -7,6 +7,7 @@ import {
   scoreDriverCandidate,
   type AIApiKeyRecord,
   type AIChatResponse,
+  type AvailableAIModelOption,
   type DriverProfile,
   type GeocodeResult,
   type InstaPayWebhookResult,
@@ -1691,5 +1692,105 @@ describe('Carto Production Readiness & Multi-API AI Pool', () => {
       })
     ).json()) as { wallet: WalletSummary };
     assert.equal(walletAfterRefund.wallet.balance, 200 + ipnOrder.total);
+  });
+
+  it('lists available AI models for customers, updates models dynamically, and honors preferredKeyId=local', async () => {
+    const adminLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: config.adminEmail,
+        password: 'NewAdminPass!2026',
+      }),
+    });
+    const freshAdminToken = ((await adminLogin.json()) as { token: string }).token;
+
+    const custLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'guard@example.com', password: 'Password123' }),
+    });
+    const custToken = ((await custLogin.json()) as { token: string }).token;
+
+    // Add an active Groq key
+    const addRes = await fetch(`${baseUrl}/api/admin/ai-keys`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${freshAdminToken}`,
+      },
+      body: JSON.stringify({
+        label: 'Groq Fast',
+        provider: 'groq',
+        apiKey: 'gsk_FakeModelSelectorKey123456',
+        model: 'llama-3.1-8b-instant',
+      }),
+    });
+    assert.equal(addRes.status, 201);
+    const createdKey = ((await addRes.json()) as { key: AIApiKeyRecord }).key;
+
+    // Customer lists available models -> includes auto, active key, and local (without raw apiKey)
+    const modelsRes = await fetch(`${baseUrl}/api/ai/models`);
+    assert.equal(modelsRes.status, 200);
+    const modelsJson = (await modelsRes.json()) as {
+      models: AvailableAIModelOption[];
+    };
+    assert.ok(modelsJson.models.some((m) => m.id === 'auto'));
+    assert.ok(modelsJson.models.some((m) => m.id === 'local'));
+    const groqOpt = modelsJson.models.find((m) => m.id === createdKey.id);
+    assert.ok(groqOpt);
+    assert.equal(groqOpt.model, 'llama-3.1-8b-instant');
+
+    // Admin switches model on the key -> reflected immediately in /api/ai/models
+    const patchRes = await fetch(`${baseUrl}/api/admin/ai-keys/${createdKey.id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${freshAdminToken}`,
+      },
+      body: JSON.stringify({ model: 'llama-3.3-70b-versatile' }),
+    });
+    assert.equal(patchRes.status, 200);
+
+    const updatedModels = (await (await fetch(`${baseUrl}/api/ai/models`)).json()) as {
+      models: AvailableAIModelOption[];
+    };
+    assert.equal(
+      updatedModels.models.find((m) => m.id === createdKey.id)?.model,
+      'llama-3.3-70b-versatile'
+    );
+
+    // Non-admin blocked from discover-models
+    const nonAdminDisc = await fetch(`${baseUrl}/api/admin/ai-keys/discover-models`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${custToken}`,
+      },
+      body: JSON.stringify({ provider: 'groq', apiKey: 'gsk_test' }),
+    });
+    assert.equal(nonAdminDisc.status, 403);
+
+    // Explicit local preference skips external pool
+    const localChatRes = await fetch(`${baseUrl}/api/ai/chat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${custToken}`,
+      },
+      body: JSON.stringify({
+        message: 'عاوز وجبة شاورما',
+        preferredKeyId: 'local',
+        lang: 'ar',
+      }),
+    });
+    assert.equal(localChatRes.status, 200);
+    const localChat = (await localChatRes.json()) as AIChatResponse;
+    assert.equal(localChat.provider, 'local');
+
+    await fetch(`${baseUrl}/api/admin/ai-keys/${createdKey.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${freshAdminToken}` },
+    });
   });
 });

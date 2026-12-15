@@ -322,6 +322,15 @@ export interface AIChatRequest {
   lat?: number;
   lng?: number;
   lang?: LanguageCode;
+  preferredKeyId?: string;
+}
+
+export interface AvailableAIModelOption {
+  id: string;
+  label: string;
+  provider: 'auto' | 'local' | AIProviderType;
+  model: string;
+  inCooldown?: boolean;
 }
 
 export interface QuickCartBundleItem {

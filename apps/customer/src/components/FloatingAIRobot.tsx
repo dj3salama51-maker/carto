@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import type {
   AIChatResponse,
+  AvailableAIModelOption,
   LanguageCode,
   Product,
   Store,
@@ -132,6 +133,8 @@ export function FloatingAIRobot({
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [addedIds, setAddedIds] = useState<Record<string, boolean>>({});
+  const [availableModels, setAvailableModels] = useState<AvailableAIModelOption[]>([]);
+  const [selectedModelId, setSelectedModelId] = useState<string>('auto');
   const [messages, setMessages] = useState<RobotMessage[]>([
     {
       id: 'welcome',
@@ -150,6 +153,17 @@ export function FloatingAIRobot({
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
   }, [open, messages]);
+
+  useEffect(() => {
+    if (!open || !token) return;
+    apiRequest<{ models: AvailableAIModelOption[] }>('/api/ai/models', {}, token)
+      .then((res) => {
+        if (res.models?.length) {
+          setAvailableModels(res.models);
+        }
+      })
+      .catch(() => {});
+  }, [open, token]);
 
   const sendPrompt = async (customText?: string) => {
     const query = (customText ?? input).trim();
@@ -174,6 +188,7 @@ export function FloatingAIRobot({
             lat,
             lng,
             lang,
+            preferredKeyId: selectedModelId,
           }),
         },
         token
@@ -267,6 +282,40 @@ export function FloatingAIRobot({
             >
               <X className="w-4 h-4" />
             </button>
+          </div>
+
+          {/* Available AI Model Selector */}
+          <div className="px-3.5 py-2 bg-slate-900 text-white border-b border-slate-800 flex items-center justify-between gap-2 text-[11px]">
+            <span className="text-slate-300 font-bold shrink-0">
+              {lang === 'ar' ? 'الموديل:' : 'Model:'}
+            </span>
+            <select
+              value={selectedModelId}
+              onChange={(e) => setSelectedModelId(e.target.value)}
+              className="flex-1 min-w-0 px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-teal-200 font-bold focus:outline-none focus:ring-1 focus:ring-teal-400"
+            >
+              {availableModels.length === 0 ? (
+                <option value="auto">
+                  {lang === 'ar' ? '🤖 تلقائي (أفضل متاح)' : '🤖 Auto (Best Available)'}
+                </option>
+              ) : (
+                availableModels.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.provider === 'auto'
+                      ? lang === 'ar'
+                        ? '⚡ تلقائي (توزيع ذكي بين المفاتيح)'
+                        : '⚡ Auto Smart Load Balancer'
+                      : m.provider === 'local'
+                      ? lang === 'ar'
+                        ? '🧠 محرك كارتو المحلي (سريع ومجاني)'
+                        : '🧠 Carto Local Smart AI'
+                      : `${m.provider.toUpperCase()} • ${m.model} (${m.label})${
+                          m.inCooldown ? ' [Cooldown]' : ''
+                        }`}
+                  </option>
+                ))
+              )}
+            </select>
           </div>
 
           {/* Messages */}

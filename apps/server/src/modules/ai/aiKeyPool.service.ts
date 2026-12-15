@@ -19,7 +19,7 @@ export interface AIKeyRow {
 }
 
 const DEFAULT_MODELS: Record<AIProviderType, string> = {
-  gemini: 'gemini-2.0-flash',
+  gemini: 'gemini-3.6-flash',
   groq: 'llama-3.3-70b-versatile',
   openai: 'gpt-4o-mini',
 };

@@ -12,6 +12,13 @@ const chatSchema = z.object({
   lat: z.number().min(-90).max(90).optional(),
   lng: z.number().min(-180).max(180).optional(),
   lang: z.enum(['ar', 'en']).default('ar'),
+  preferredKeyId: z.string().max(64).optional(),
+});
+
+const discoverModelsSchema = z.object({
+  provider: z.enum(['gemini', 'groq', 'openai']),
+  apiKey: z.string().max(300).optional(),
+  keyId: z.string().max(64).optional(),
 });
 
 const createKeySchema = z.object({
@@ -36,6 +43,10 @@ export function createAIRouter(aiService: AIService): Router {
 
   router.get('/ai/status', (_req, res) => {
     res.json(aiService.getStatus());
+  });
+
+  router.get('/ai/models', (_req, res) => {
+    res.json({ models: aiService.listAvailableModels() });
   });
 
   router.post('/ai/chat', requireAuth, async (req: AuthenticatedRequest, res) => {
@@ -107,6 +118,25 @@ export function createAIRouter(aiService: AIService): Router {
         return;
       }
       res.json({ ok: true, id: String(req.params.id) });
+    }
+  );
+
+  router.post(
+    '/admin/ai-keys/discover-models',
+    requireAuth,
+    requireRole('admin'),
+    async (req, res) => {
+      const parsed = discoverModelsSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid model discovery payload' });
+        return;
+      }
+      try {
+        const models = await aiService.discoverProviderModels(parsed.data);
+        res.json({ models });
+      } catch (err) {
+        res.status(400).json({ error: (err as Error).message });
+      }
     }
   );
 
