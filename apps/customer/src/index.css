@@ -125,3 +125,40 @@ body {
 .animate-carto-pop {
   animation: cartoIconPop 0.35s cubic-bezier(0.22, 1, 0.36, 1);
 }
+
+@keyframes cartoSheetUp {
+  0% {
+    opacity: 0;
+    transform: translateY(22px) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-carto-sheet-up {
+  animation: cartoSheetUp 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes cartoSkeletonShimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.carto-skeleton {
+  background: linear-gradient(90deg, #e2e8f0 25%, #f8fafc 50%, #e2e8f0 75%);
+  background-size: 200% 100%;
+  animation: cartoSkeletonShimmer 1.5s infinite linear;
+}
+
+.carto-bg-mesh {
+  background-color: #f8fafc;
+  background-image:
+    radial-gradient(at 15% 5%, rgba(124, 58, 237, 0.08) 0px, transparent 42%),
+    radial-gradient(at 88% 12%, rgba(13, 148, 136, 0.08) 0px, transparent 40%);
+}

@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
 import {
+  ArrowUpDown,
   Bell,
+  Bike,
   Bot,
+  Check,
   CheckCircle2,
+  ChefHat,
   ChevronDown,
   Clock,
   Gift,
@@ -19,6 +23,7 @@ import {
   Phone,
   Plus,
   Radar,
+  Receipt,
   RefreshCw,
   RotateCcw,
   Search,
@@ -68,15 +73,15 @@ import {
 } from '@carto/shared';
 import { apiRequest } from './api';
 import { InstallAppButton } from './components/InstallAppButton';
-import {
-  AddressPickerModal,
-  type ActiveDeliveryLocation,
-} from './components/AddressPickerModal';
+import { AddressPickerModal, type ActiveDeliveryLocation } from './components/AddressPickerModal';
+import { AuthScreen } from './components/AuthScreen';
 import { CartoMap, type MapMarker } from './components/CartoMap';
 import { FloatingAIRobot } from './components/FloatingAIRobot';
 import { InstaPayPayCard } from './components/InstaPayPayCard';
 import { MobileHeroSlider } from './components/MobileHeroSlider';
 import { OrderChatDrawer } from './components/OrderChatDrawer';
+import { SmartImage } from './components/SmartImage';
+import { StoreMenuModal } from './components/StoreMenuModal';
 import { getText } from './i18n';
 
 type CustomerTab = 'home' | 'ai' | 'cart' | 'orders' | 'prefs';
@@ -103,38 +108,6 @@ const ORDER_STEPS: OrderStatus[] = [
   'on_the_way',
   'delivered',
 ];
-
-function SmartImage({
-  src,
-  alt,
-  emoji,
-  className,
-}: {
-  src?: string;
-  alt: string;
-  emoji: string;
-  className: string;
-}) {
-  const [failed, setFailed] = useState(false);
-  if (!src || failed) {
-    return (
-      <div
-        className={`${className} bg-gradient-to-br from-teal-700 via-emerald-600 to-slate-800 flex items-center justify-center text-4xl select-none`}
-      >
-        {emoji}
-      </div>
-    );
-  }
-  return (
-    <img
-      src={src}
-      alt={alt}
-      loading="lazy"
-      onError={() => setFailed(true)}
-      className={`${className} object-cover`}
-    />
-  );
-}
 
 const LAST_GPS_STORAGE_KEY = 'carto_customer_last_gps';
 
@@ -218,6 +191,8 @@ export default function App() {
 
   // Catalog, Promos, Favorites & AI Recommendations
   const [stores, setStores] = useState<Store[]>([]);
+  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [storeSort, setStoreSort] = useState<'nearest' | 'fastest' | 'rating' | 'fee'>('nearest');
   const [promos, setPromos] = useState<PromoCode[]>([]);
   const [favorites, setFavorites] = useState<UserFavorite[]>([]);
   const [favoritesOnly, setFavoritesOnly] = useState(false);
@@ -369,6 +344,8 @@ export default function App() {
       setOnlineDriversCount(driversRes.drivers.length);
     } catch {
       // ignore background error
+    } finally {
+      setCatalogLoading(false);
     }
   }, [token, gps.lat, gps.lng, selectedCategory, searchQuery]);
 
@@ -1189,124 +1166,42 @@ export default function App() {
   };
 
   const visibleStores = useMemo(() => {
-    if (!favoritesOnly) return stores;
-    return stores.filter((s) => isFavorited('store', s.id));
-  }, [stores, favoritesOnly, isFavorited]);
-
-  const filteredStoreProducts = useMemo(() => {
-    if (!activeStore) return [];
-    const q = storeMenuSearch.trim().toLowerCase();
-    if (!q) return activeStore.products;
-    return activeStore.products.filter(
-      (p) =>
-        p.nameAr.toLowerCase().includes(q) ||
-        p.nameEn.toLowerCase().includes(q) ||
-        p.descriptionAr.toLowerCase().includes(q) ||
-        p.descriptionEn.toLowerCase().includes(q)
-    );
-  }, [activeStore, storeMenuSearch]);
+    const filtered = favoritesOnly
+      ? stores.filter((s) => isFavorited('store', s.id))
+      : [...stores];
+    filtered.sort((a, b) => {
+      if (storeSort === 'fastest') {
+        return (a.etaMinutes ?? 999) - (b.etaMinutes ?? 999);
+      }
+      if (storeSort === 'rating') {
+        return b.rating - a.rating;
+      }
+      if (storeSort === 'fee') {
+        return (
+          (a.estimatedDeliveryFee ?? a.deliveryFeeBase) -
+          (b.estimatedDeliveryFee ?? b.deliveryFeeBase)
+        );
+      }
+      return (a.distanceKm ?? 999) - (b.distanceKm ?? 999);
+    });
+    return filtered;
+  }, [stores, favoritesOnly, isFavorited, storeSort]);
 
   // Auth Screen
   if (!token || !user) {
     return (
-      <div className="min-h-screen bg-[#111834] relative overflow-hidden flex items-center justify-center p-4">
-        <div className="absolute -top-32 -start-32 w-96 h-96 bg-violet-600/35 rounded-full blur-3xl" />
-        <div className="absolute -bottom-32 -end-32 w-96 h-96 bg-indigo-500/25 rounded-full blur-3xl" />
-
-        <div className="relative w-full max-w-md bg-white/95 backdrop-blur-xl rounded-3xl shadow-2xl p-6 sm:p-8 space-y-6 border border-violet-200/40">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <img
-                src={`${import.meta.env.BASE_URL}logo.webp`}
-                alt="Carto"
-                className="w-14 h-14 rounded-2xl bg-white p-1 object-contain shadow-md border border-violet-100"
-              />
-              <div>
-                <h1 className="text-2xl font-extrabold text-[#111834]">
-                  {lang === 'ar' ? 'كارتو | Carto' : 'Carto'}
-                </h1>
-                <p className="text-xs text-violet-700 font-semibold">{t.tagline}</p>
-              </div>
-            </div>
-            <button
-              onClick={() => setLang(lang === 'ar' ? 'en' : 'ar')}
-              className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold flex items-center gap-1"
-            >
-              <Languages className="w-4 h-4" />
-              {lang === 'ar' ? 'EN' : 'عربي'}
-            </button>
-          </div>
-
-          <div>
-            <h2 className="text-xl font-extrabold text-slate-900">{t.loginTitle}</h2>
-            <p className="text-sm text-slate-500 mt-1">{t.loginSubtitle}</p>
-          </div>
-
-          {authError && (
-            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-sm">
-              {authError}
-            </div>
-          )}
-
-          <form onSubmit={handleAuthSubmit} className="space-y-3">
-            {authMode === 'register' && (
-              <>
-                <input
-                  type="text"
-                  required
-                  placeholder={t.name}
-                  value={authForm.name}
-                  onChange={(e) => setAuthForm({ ...authForm, name: e.target.value })}
-                  className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-teal-500 text-sm"
-                />
-                <input
-                  type="text"
-                  required
-                  placeholder={t.phone}
-                  value={authForm.phone}
-                  onChange={(e) => setAuthForm({ ...authForm, phone: e.target.value })}
-                  className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-teal-500 text-sm"
-                />
-              </>
-            )}
-            <input
-              type="email"
-              required
-              placeholder={t.email}
-              value={authForm.email}
-              onChange={(e) => setAuthForm({ ...authForm, email: e.target.value })}
-              className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-teal-500 text-sm"
-            />
-            <input
-              type="password"
-              required
-              placeholder={t.password}
-              value={authForm.password}
-              onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })}
-              className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-teal-500 text-sm"
-            />
-            <button
-              type="submit"
-              disabled={authLoading}
-              className="w-full py-3.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-extrabold shadow-lg transition disabled:opacity-60"
-            >
-              {authMode === 'login' ? t.loginBtn : t.registerBtn}
-            </button>
-          </form>
-
-          <button
-            type="button"
-            onClick={() => setAuthMode(authMode === 'login' ? 'register' : 'login')}
-            className="w-full text-center text-sm text-violet-700 font-bold hover:underline"
-          >
-            {authMode === 'login' ? t.switchRegister : t.switchLogin}
-          </button>
-
-          <div className="pt-2 border-t border-slate-100">
-            <InstallAppButton lang={lang} variant="auth" />
-          </div>
-        </div>
-      </div>
+      <AuthScreen
+        lang={lang}
+        onToggleLang={() => setLang(lang === 'ar' ? 'en' : 'ar')}
+        authMode={authMode}
+        setAuthMode={setAuthMode}
+        authForm={authForm}
+        setAuthForm={setAuthForm}
+        authError={authError}
+        authLoading={authLoading}
+        onSubmit={handleAuthSubmit}
+        labels={t}
+      />
     );
   }
 
@@ -1457,7 +1352,7 @@ export default function App() {
     .join(' • ');
 
   return (
-    <div className="min-h-screen bg-gradient-to-b from-slate-100 via-slate-50 to-slate-100 pb-28 md:pb-12">
+    <div className="min-h-screen carto-bg-mesh pb-28 md:pb-12">
       {/* Toast */}
       {toast && (
         <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[60] bg-[#111834]/95 backdrop-blur-md text-white px-5 py-3 rounded-2xl shadow-2xl text-xs sm:text-sm font-bold flex items-center gap-2 border border-violet-400/30 animate-carto-pop max-w-[92vw]">
@@ -1816,8 +1711,18 @@ export default function App() {
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder={t.searchPlaceholder}
-                  className="w-full ps-10 pe-3 py-2.5 rounded-2xl bg-slate-50 text-slate-900 text-xs sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-violet-500/40"
+                  className="w-full ps-10 pe-9 py-2.5 rounded-2xl bg-slate-50 text-slate-900 text-xs sm:text-sm font-semibold focus:bg-white focus:outline-none focus:ring-2 focus:ring-violet-500/40 transition"
                 />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="Clear search"
+                    className="absolute top-1/2 -translate-y-1/2 end-2.5 p-1 rounded-full bg-slate-200 hover:bg-slate-300 text-slate-700 transition"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
               <button
                 type="button"
@@ -1970,90 +1875,231 @@ export default function App() {
             )}
 
             {/* Nearby Stores 3D Cards Grid */}
-            <section className="space-y-3">
-              <h3 className="text-base sm:text-lg font-extrabold text-slate-900 flex items-center gap-2">
-                <StoreIcon className="w-5 h-5 text-teal-600" />
-                {t.nearbyStores} ({visibleStores.length})
-              </h3>
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {visibleStores.map((s) => {
-                  const liked = isFavorited('store', s.id);
-                  return (
-                    <div
-                      key={s.id}
-                      onClick={() => openStore(s.id)}
-                      className="cursor-pointer group carto-3d-card bg-white rounded-3xl border border-slate-200/80 overflow-hidden hover:border-teal-400 flex flex-col"
-                    >
-                      <div className="relative h-40 overflow-hidden">
-                        <SmartImage
-                          src={s.coverUrl}
-                          alt={s.nameEn}
-                          emoji={s.imageEmoji}
-                          className="w-full h-full group-hover:scale-105 transition duration-500"
-                        />
-                        <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-slate-950/20 to-transparent" />
-                        {(s.badgeAr || s.badgeEn) && (
-                          <span className="absolute top-3 start-3 px-2.5 py-1 rounded-full bg-white/95 text-slate-900 text-[11px] font-extrabold shadow-md">
-                            {lang === 'ar' ? s.badgeAr : s.badgeEn}
-                          </span>
-                        )}
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            toggleFavorite('store', s.id);
-                          }}
-                          className="absolute top-3 end-3 w-8 h-8 rounded-full bg-white/90 backdrop-blur flex items-center justify-center shadow active:scale-90 transition"
-                        >
-                          <Heart
-                            className={`w-4 h-4 ${
-                              liked ? 'fill-rose-500 text-rose-500 animate-carto-pop' : 'text-slate-600'
-                            }`}
-                          />
-                        </button>
-                        <div className="absolute bottom-3 start-3 end-3 flex items-end justify-between text-white">
-                          <div className="min-w-0">
-                            <h4 className="font-extrabold text-base truncate">
-                              {s.imageEmoji} {lang === 'ar' ? s.nameAr : s.nameEn}
-                            </h4>
-                            <p className="text-[11px] text-slate-200 truncate">
-                              {lang === 'ar' ? s.addressAr : s.addressEn}
-                            </p>
-                          </div>
-                        </div>
-                      </div>
+            <section className="space-y-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <h3 className="text-base sm:text-lg font-extrabold text-[#111834] flex items-center gap-2">
+                  <span className="w-8 h-8 rounded-xl bg-teal-600/10 text-teal-700 flex items-center justify-center">
+                    <StoreIcon className="w-4 h-4" />
+                  </span>
+                  <span>
+                    {t.nearbyStores} ({visibleStores.length})
+                  </span>
+                </h3>
 
-                      <div className="p-4 space-y-2.5 flex-1 flex flex-col justify-between">
-                        <p className="text-xs text-slate-500 line-clamp-2">
-                          {lang === 'ar' ? s.descriptionAr : s.descriptionEn}
-                        </p>
-                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs font-bold">
-                          <span className="inline-flex items-center gap-1 text-amber-600">
-                            <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
-                            {s.rating} ({s.reviewCount})
-                          </span>
-                          <div className="flex items-center gap-1.5 text-[11px]">
-                            {s.distanceKm != null && (
-                              <span className="bg-teal-50 text-teal-700 px-2 py-0.5 rounded-lg border border-teal-100">
-                                📍 {s.distanceKm} {t.km}
-                              </span>
-                            )}
-                            {s.etaMinutes != null && (
-                              <span className="bg-slate-100 text-slate-700 px-2 py-0.5 rounded-lg">
-                                ⏱️ {s.etaMinutes} {t.min}
-                              </span>
-                            )}
-                            {s.estimatedDeliveryFee != null && (
-                              <span className="bg-orange-50 text-orange-700 px-2 py-0.5 rounded-lg border border-orange-100">
-                                {s.estimatedDeliveryFee} {t.egp}
-                              </span>
-                            )}
-                          </div>
+                {/* Sort Pills */}
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-400 shrink-0 me-0.5">
+                    <ArrowUpDown className="w-3.5 h-3.5" />
+                  </span>
+                  {(
+                    [
+                      { id: 'nearest', ar: 'الأقرب', en: 'Nearest' },
+                      { id: 'fastest', ar: 'الأسرع', en: 'Fastest' },
+                      { id: 'rating', ar: 'الأعلى تقييماً', en: 'Top Rated' },
+                      { id: 'fee', ar: 'أقل توصيل', en: 'Lowest Fee' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setStoreSort(opt.id)}
+                      className={`px-2.5 py-1 rounded-xl text-[11px] font-extrabold transition shrink-0 border ${
+                        storeSort === opt.id
+                          ? 'bg-[#111834] text-white border-[#111834] shadow-sm'
+                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {lang === 'ar' ? opt.ar : opt.en}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {catalogLoading && stores.length === 0 ? (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {[0, 1, 2].map((idx) => (
+                    <div
+                      key={idx}
+                      className="bg-white rounded-3xl border border-slate-200/80 overflow-hidden shadow-sm"
+                    >
+                      <div className="h-44 carto-skeleton" />
+                      <div className="p-4 space-y-3">
+                        <div className="h-4 w-2/3 rounded-lg carto-skeleton" />
+                        <div className="h-3 w-full rounded-lg carto-skeleton" />
+                        <div className="flex gap-2 pt-2">
+                          <div className="h-6 w-16 rounded-lg carto-skeleton" />
+                          <div className="h-6 w-16 rounded-lg carto-skeleton" />
+                          <div className="h-6 w-16 rounded-lg carto-skeleton" />
                         </div>
                       </div>
                     </div>
-                  );
-                })}
-              </div>
+                  ))}
+                </div>
+              ) : visibleStores.length === 0 ? (
+                <div className="carto-3d-card bg-white rounded-3xl border border-slate-200/90 p-10 text-center space-y-3">
+                  <div className="w-16 h-16 rounded-3xl bg-violet-50 text-3xl flex items-center justify-center mx-auto border border-violet-100">
+                    🏪
+                  </div>
+                  <h4 className="font-extrabold text-base text-slate-900">
+                    {lang === 'ar'
+                      ? 'لم نعثر على متاجر مطابقة'
+                      : 'No matching stores found'}
+                  </h4>
+                  <p className="text-xs text-slate-500 max-w-md mx-auto">
+                    {lang === 'ar'
+                      ? 'جرّب تغيير كلمة البحث أو إظهار جميع الفئات المتاحة حول موقعك.'
+                      : 'Try clearing your search or showing all available store categories.'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setSelectedCategory('all');
+                      setFavoritesOnly(false);
+                    }}
+                    className="carto-3d-pill px-5 py-2.5 rounded-2xl bg-gradient-to-r from-[#111834] to-violet-700 text-white text-xs font-extrabold"
+                  >
+                    {lang === 'ar' ? 'عرض جميع المتاجر' : 'Show All Stores'}
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {visibleStores.map((s) => {
+                    const liked = isFavorited('store', s.id);
+                    return (
+                      <div
+                        key={s.id}
+                        onClick={() => openStore(s.id)}
+                        className="cursor-pointer group carto-3d-card bg-white rounded-[28px] border border-slate-200/85 overflow-hidden hover:border-violet-400 flex flex-col"
+                      >
+                        <div className="relative h-44 overflow-hidden bg-[#111834]">
+                          <SmartImage
+                            src={s.coverUrl}
+                            alt={s.nameEn}
+                            emoji={s.imageEmoji}
+                            className="w-full h-full opacity-80 group-hover:scale-105 transition duration-500"
+                          />
+                          <div className="absolute inset-0 bg-gradient-to-t from-[#0D132B]/90 via-[#111834]/35 to-black/15" />
+
+                          {/* Top Badges + Favorite */}
+                          <div className="absolute top-3 inset-x-3 flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span
+                                className={`px-2.5 py-1 rounded-full text-[10px] font-extrabold backdrop-blur-md border flex items-center gap-1 shadow-sm ${
+                                  s.isOpen
+                                    ? 'bg-emerald-500/90 text-white border-emerald-300/50'
+                                    : 'bg-rose-500/90 text-white border-rose-300/50'
+                                }`}
+                              >
+                                <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+                                {s.isOpen
+                                  ? lang === 'ar'
+                                    ? 'مفتوح'
+                                    : 'Open'
+                                  : lang === 'ar'
+                                  ? 'مغلق'
+                                  : 'Closed'}
+                              </span>
+                              {(s.badgeAr || s.badgeEn) && (
+                                <span className="px-2.5 py-1 rounded-full bg-white/95 text-[#111834] text-[10px] font-extrabold shadow-md truncate">
+                                  {lang === 'ar' ? s.badgeAr : s.badgeEn}
+                                </span>
+                              )}
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleFavorite('store', s.id);
+                              }}
+                              aria-label="Favorite store"
+                              className="w-8 h-8 rounded-full bg-white/90 hover:bg-white backdrop-blur flex items-center justify-center shadow-md active:scale-90 transition shrink-0"
+                            >
+                              <Heart
+                                className={`w-4 h-4 ${
+                                  liked
+                                    ? 'fill-rose-500 text-rose-500 animate-carto-pop'
+                                    : 'text-slate-600'
+                                }`}
+                              />
+                            </button>
+                          </div>
+
+                          {/* Brand Emblem + Store Title */}
+                          <div className="absolute bottom-3 inset-x-3 flex items-end gap-2.5 text-white">
+                            <div className="w-12 h-12 rounded-2xl bg-white p-0.5 shadow-xl border border-white/80 shrink-0 overflow-hidden">
+                              <SmartImage
+                                src={s.coverUrl}
+                                alt={s.nameEn}
+                                emoji={s.imageEmoji}
+                                fit="contain"
+                                className="w-full h-full rounded-[14px]"
+                              />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <h4 className="font-extrabold text-base truncate leading-tight">
+                                {lang === 'ar' ? s.nameAr : s.nameEn}
+                              </h4>
+                              <p className="text-[11px] text-slate-200 truncate flex items-center gap-1 mt-0.5">
+                                <MapPin className="w-3 h-3 text-teal-300 shrink-0" />
+                                <span className="truncate">
+                                  {lang === 'ar' ? s.addressAr : s.addressEn}
+                                </span>
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="p-4 space-y-3 flex-1 flex flex-col justify-between">
+                          <p className="text-xs text-slate-600 line-clamp-2 leading-relaxed">
+                            {lang === 'ar' ? s.descriptionAr : s.descriptionEn}
+                          </p>
+
+                          <div className="space-y-2.5 pt-2 border-t border-slate-100">
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-50 text-amber-700 border border-amber-200/70">
+                                <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                                {s.rating}{' '}
+                                <span className="text-[10px] text-amber-600/80">
+                                  ({s.reviewCount})
+                                </span>
+                              </span>
+
+                              <div className="flex items-center gap-1.5 text-[11px]">
+                                {s.distanceKm != null && (
+                                  <span className="bg-teal-50 text-teal-700 px-2 py-0.5 rounded-lg border border-teal-100">
+                                    📍 {s.distanceKm} {t.km}
+                                  </span>
+                                )}
+                                {s.etaMinutes != null && (
+                                  <span className="bg-slate-100 text-slate-700 px-2 py-0.5 rounded-lg">
+                                    ⏱️ {s.etaMinutes} {t.min}
+                                  </span>
+                                )}
+                                {s.estimatedDeliveryFee != null && (
+                                  <span className="bg-violet-50 text-violet-700 px-2 py-0.5 rounded-lg border border-violet-100">
+                                    🛵 {s.estimatedDeliveryFee} {t.egp}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="flex items-center justify-between text-[11px] font-extrabold text-violet-700 group-hover:text-teal-700 transition">
+                              <span>
+                                {lang === 'ar' ? 'عرض المنيو والطلب' : 'Browse Menu & Order'}
+                              </span>
+                              <span className="px-2.5 py-1 rounded-xl bg-slate-100 group-hover:bg-[#111834] group-hover:text-white transition">
+                                {lang === 'ar' ? 'فتح ←' : 'Open →'}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </section>
           </>
         )}
@@ -2761,29 +2807,91 @@ export default function App() {
                       </div>
                     )}
 
-                    {/* Visual Step Progress Bar */}
+                    {/* Interactive Animated Step Progress Bar */}
                     {trackedOrder.status !== 'cancelled' && (
-                      <div className="grid grid-cols-6 gap-1 pt-1">
-                        {ORDER_STEPS.map((st, idx) => {
-                          const currentIdx = ORDER_STEPS.indexOf(trackedOrder.status);
-                          const done = currentIdx >= idx;
-                          return (
-                            <div key={st} className="space-y-1 text-center">
-                              <div
-                                className={`h-2 rounded-full transition ${
-                                  done ? 'bg-teal-600' : 'bg-slate-200'
-                                }`}
-                              />
-                              <div className="text-[10px] font-bold text-slate-500 truncate">
-                                {lang === 'ar'
-                                  ? ORDER_STATUS_LABELS[st].ar
-                                  : ORDER_STATUS_LABELS[st].en}
+                      <div className="bg-slate-50 rounded-2xl border border-slate-200/80 p-3">
+                        <div className="grid grid-cols-6 gap-1.5">
+                          {ORDER_STEPS.map((st, idx) => {
+                            const currentIdx = ORDER_STEPS.indexOf(trackedOrder.status);
+                            const done = currentIdx > idx;
+                            const current = currentIdx === idx;
+                            const StepIcon =
+                              st === 'assigned'
+                                ? Check
+                                : st === 'accepted'
+                                ? StoreIcon
+                                : st === 'preparing'
+                                ? ChefHat
+                                : st === 'picked_up'
+                                ? Package
+                                : st === 'on_the_way'
+                                ? Bike
+                                : CheckCircle2;
+                            return (
+                              <div key={st} className="flex flex-col items-center text-center gap-1.5">
+                                <div
+                                  className={`w-8 h-8 rounded-xl flex items-center justify-center transition-all ${
+                                    current
+                                      ? 'bg-gradient-to-br from-[#111834] to-violet-600 text-white shadow-md ring-4 ring-violet-500/20 animate-pulse'
+                                      : done
+                                      ? 'bg-teal-600 text-white shadow-sm'
+                                      : 'bg-white text-slate-400 border border-slate-200'
+                                  }`}
+                                >
+                                  <StepIcon className="w-4 h-4" />
+                                </div>
+                                <div
+                                  className={`text-[10px] font-extrabold leading-tight truncate max-w-full ${
+                                    current
+                                      ? 'text-violet-800'
+                                      : done
+                                      ? 'text-teal-700'
+                                      : 'text-slate-400'
+                                  }`}
+                                >
+                                  {lang === 'ar'
+                                    ? ORDER_STATUS_LABELS[st].ar
+                                    : ORDER_STATUS_LABELS[st].en}
+                                </div>
                               </div>
-                            </div>
-                          );
-                        })}
+                            );
+                          })}
+                        </div>
                       </div>
                     )}
+
+                    {/* Order Items & Receipt Breakdown */}
+                    <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-3.5 space-y-2">
+                      <div className="flex items-center justify-between text-xs font-extrabold text-slate-800">
+                        <span className="inline-flex items-center gap-1.5">
+                          <Receipt className="w-3.5 h-3.5 text-violet-600" />
+                          {lang === 'ar'
+                            ? `تفاصيل الطلب (${trackedOrder.items.length})`
+                            : `Order Summary (${trackedOrder.items.length})`}
+                        </span>
+                        <span className="text-[#111834]">
+                          {trackedOrder.total} {t.egp}
+                        </span>
+                      </div>
+                      <div className="space-y-1 border-t border-slate-200/70 pt-2">
+                        {trackedOrder.items.map((item, idx) => (
+                          <div
+                            key={`${item.productId}-${idx}`}
+                            className="flex items-center justify-between text-xs text-slate-700"
+                          >
+                            <span className="truncate">
+                              <span className="font-extrabold text-teal-700">
+                                {item.quantity}×
+                              </span>{' '}
+                              {lang === 'ar' ? item.nameAr : item.nameEn}
+                            </span>
+                            <span className="font-bold shrink-0">
+                              {item.price * item.quantity} {t.egp}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
 
                     <CartoMap
                       center={{
@@ -3195,122 +3303,34 @@ export default function App() {
 
       {/* Pro Store Menu Modal */}
       {activeStore && (
-        <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="bg-white w-full max-w-2xl rounded-t-3xl sm:rounded-3xl max-h-[88vh] overflow-y-auto shadow-2xl">
-            <div className="relative h-48">
-              <SmartImage
-                src={activeStore.store.coverUrl}
-                alt={activeStore.store.nameEn}
-                emoji={activeStore.store.imageEmoji}
-                className="w-full h-full"
-              />
-              <div className="absolute inset-0 bg-gradient-to-t from-slate-950/85 via-slate-950/25 to-transparent" />
-              <button
-                onClick={() => setActiveStore(null)}
-                className="absolute top-4 end-4 p-2 rounded-full bg-white/90 text-slate-900 shadow"
-              >
-                <X className="w-4 h-4" />
-              </button>
-              <div className="absolute bottom-4 start-5 end-5 text-white">
-                <h3 className="font-extrabold text-xl">
-                  {activeStore.store.imageEmoji}{' '}
-                  {lang === 'ar'
-                    ? activeStore.store.nameAr
-                    : activeStore.store.nameEn}
-                </h3>
-                <p className="text-xs text-slate-200 mt-0.5">
-                  {lang === 'ar'
-                    ? activeStore.store.addressAr
-                    : activeStore.store.addressEn}{' '}
-                  • ⭐ {activeStore.store.rating} ({activeStore.store.reviewCount})
-                </p>
-              </div>
-            </div>
-
-            <div className="p-5 space-y-4">
-              <div className="relative">
-                <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3" />
-                <input
-                  type="text"
-                  value={storeMenuSearch}
-                  onChange={(e) => setStoreMenuSearch(e.target.value)}
-                  placeholder={
-                    lang === 'ar' ? 'ابحث داخل القائمة...' : 'Search store menu...'
-                  }
-                  className="w-full ps-9 pe-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs focus:outline-none focus:ring-2 focus:ring-teal-500"
-                />
-              </div>
-
-              <div className="space-y-3">
-                {filteredStoreProducts.map((product) => {
-                  const qty = getProductQtyInCart(product.id);
-                  return (
-                    <div
-                      key={product.id}
-                      className="border border-slate-200 rounded-2xl p-3 flex items-center justify-between gap-3 hover:border-teal-300 transition"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <SmartImage
-                          src={product.imageUrl}
-                          alt={product.nameEn}
-                          emoji={product.imageEmoji}
-                          className="w-16 h-16 rounded-2xl shrink-0"
-                        />
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-extrabold text-sm text-slate-900 truncate">
-                              {lang === 'ar' ? product.nameAr : product.nameEn}
-                            </span>
-                            {product.popular && (
-                              <span className="px-2 py-0.5 rounded-full bg-orange-100 text-orange-700 text-[10px] font-extrabold shrink-0">
-                                🔥 {lang === 'ar' ? 'مميز' : 'Popular'}
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-xs text-slate-500 line-clamp-2 mt-0.5">
-                            {lang === 'ar'
-                              ? product.descriptionAr
-                              : product.descriptionEn}
-                          </p>
-                          <div className="text-xs font-extrabold text-teal-700 mt-1">
-                            {product.price} {t.egp}
-                          </div>
-                        </div>
-                      </div>
-
-                      {qty > 0 ? (
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            onClick={() => updateCartQty(product.id, -1)}
-                            className="w-8 h-8 rounded-xl bg-slate-100 flex items-center justify-center"
-                          >
-                            <Minus className="w-3.5 h-3.5" />
-                          </button>
-                          <span className="font-extrabold text-xs w-5 text-center">
-                            {qty}
-                          </span>
-                          <button
-                            onClick={() => addProductToCart(product, activeStore.store)}
-                            className="w-8 h-8 rounded-xl bg-teal-600 text-white flex items-center justify-center"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          onClick={() => addProductToCart(product, activeStore.store)}
-                          className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-extrabold shrink-0"
-                        >
-                          + {t.addToCart}
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-        </div>
+        <StoreMenuModal
+          lang={lang}
+          activeStore={activeStore}
+          onClose={() => setActiveStore(null)}
+          storeMenuSearch={storeMenuSearch}
+          setStoreMenuSearch={setStoreMenuSearch}
+          getProductQtyInCart={getProductQtyInCart}
+          onAddProduct={addProductToCart}
+          onUpdateCartQty={updateCartQty}
+          onOpenCart={() => setTab('cart')}
+          cartCount={cartCount}
+          cartSubtotal={cartSubtotal}
+          cartStoreName={
+            cartStore
+              ? lang === 'ar'
+                ? cartStore.nameAr
+                : cartStore.nameEn
+              : null
+          }
+          isStoreFavorited={isFavorited('store', activeStore.store.id)}
+          onToggleStoreFavorite={() => toggleFavorite('store', activeStore.store.id)}
+          isProductFavorited={(productId) => isFavorited('product', productId)}
+          onToggleProductFavorite={(productId) => toggleFavorite('product', productId)}
+          egpLabel={t.egp}
+          kmLabel={t.km}
+          minLabel={t.min}
+          addToCartLabel={t.addToCart}
+        />
       )}
 
       {/* Precision Address & Map Picker Modal */}
@@ -3627,6 +3647,30 @@ export default function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Floating Quick-Cart Pill (opposite FloatingAIRobot so they never collide) */}
+      {token && user && cartCount > 0 && (tab === 'home' || tab === 'ai') && !activeStore && (
+        <button
+          type="button"
+          onClick={() => setTab('cart')}
+          className="fixed bottom-24 md:bottom-6 start-4 sm:start-5 z-40 max-w-[calc(100vw-6.5rem)] px-3.5 py-2.5 rounded-2xl bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-700 hover:to-emerald-700 text-white shadow-[0_16px_32px_-8px_rgba(13,148,136,0.6)] border border-white/25 flex items-center gap-2.5 active:scale-95 transition animate-carto-pop"
+        >
+          <span className="w-7 h-7 rounded-xl bg-white/20 flex items-center justify-center text-xs font-extrabold shrink-0">
+            {cartCount}
+          </span>
+          <div className="text-start min-w-0">
+            <div className="text-[11px] font-extrabold leading-tight truncate">
+              {lang === 'ar' ? 'السلة' : 'View Cart'} • {cartSubtotal} {t.egp}
+            </div>
+            {cartStore && (
+              <div className="text-[9px] text-emerald-100 truncate">
+                {lang === 'ar' ? cartStore.nameAr : cartStore.nameEn}
+              </div>
+            )}
+          </div>
+          <ShoppingBag className="w-4 h-4 shrink-0" />
+        </button>
       )}
 
       {/* Floating AI Robot Assistant */}
