@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: carto-app
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "4000"
+      - key: DB_PATH
+        value: /tmp/carto.db
+      - key: AI_PROVIDER
+        value: local
+      - key: CORS_ORIGIN
+        value: "*"
+      - key: JWT_SECRET
+        generateValue: true

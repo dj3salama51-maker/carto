@@ -1,0 +1,257 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+export type CartoDb = DatabaseSync;
+
+export function createDatabase(dbPath: string): CartoDb {
+  if (dbPath !== ':memory:') {
+    const resolved = path.resolve(dbPath);
+    fs.mkdirSync(path.dirname(resolved), { recursive: true });
+    const db = new DatabaseSync(resolved);
+    configureDb(db);
+    initSchema(db);
+    return db;
+  }
+
+  const db = new DatabaseSync(':memory:');
+  configureDb(db);
+  initSchema(db);
+  return db;
+}
+
+function configureDb(db: DatabaseSync): void {
+  db.exec('PRAGMA foreign_keys = ON;');
+  db.exec('PRAGMA journal_mode = WAL;');
+}
+
+function ensureColumn(
+  db: DatabaseSync,
+  table: string,
+  column: string,
+  definition: string
+): void {
+  const columns = db
+    .prepare(`PRAGMA table_info(${table})`)
+    .all() as unknown as Array<{ name: string }>;
+  const exists = columns.some((c) => c.name === column);
+  if (!exists) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition};`);
+  }
+}
+
+export function initSchema(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY,
+      email TEXT NOT NULL UNIQUE,
+      password_hash TEXT NOT NULL,
+      name TEXT NOT NULL,
+      phone TEXT NOT NULL,
+      role TEXT NOT NULL CHECK(role IN ('customer', 'driver', 'admin')),
+      lang TEXT NOT NULL DEFAULT 'ar',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS saved_addresses (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      label TEXT NOT NULL,
+      address_text TEXT NOT NULL,
+      lat REAL NOT NULL,
+      lng REAL NOT NULL,
+      is_default INTEGER NOT NULL DEFAULT 0,
+      building TEXT NOT NULL DEFAULT '',
+      floor TEXT NOT NULL DEFAULT '',
+      apartment TEXT NOT NULL DEFAULT '',
+      landmark TEXT NOT NULL DEFAULT '',
+      FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS stores (
+      id TEXT PRIMARY KEY,
+      name_ar TEXT NOT NULL,
+      name_en TEXT NOT NULL,
+      description_ar TEXT NOT NULL,
+      description_en TEXT NOT NULL,
+      category TEXT NOT NULL CHECK(category IN ('restaurant', 'supermarket', 'pharmacy', 'general')),
+      lat REAL NOT NULL,
+      lng REAL NOT NULL,
+      address_ar TEXT NOT NULL,
+      address_en TEXT NOT NULL,
+      rating REAL NOT NULL DEFAULT 4.5,
+      review_count INTEGER NOT NULL DEFAULT 120,
+      prep_minutes INTEGER NOT NULL DEFAULT 15,
+      delivery_fee_base REAL NOT NULL DEFAULT 15,
+      image_emoji TEXT NOT NULL DEFAULT '🏪',
+      cover_url TEXT NOT NULL DEFAULT '',
+      badge_ar TEXT NOT NULL DEFAULT '',
+      badge_en TEXT NOT NULL DEFAULT '',
+      tags_json TEXT NOT NULL DEFAULT '[]',
+      is_open INTEGER NOT NULL DEFAULT 1
+    );
+
+    CREATE TABLE IF NOT EXISTS products (
+      id TEXT PRIMARY KEY,
+      store_id TEXT NOT NULL,
+      name_ar TEXT NOT NULL,
+      name_en TEXT NOT NULL,
+      description_ar TEXT NOT NULL,
+      description_en TEXT NOT NULL,
+      price REAL NOT NULL,
+      category TEXT NOT NULL,
+      tags_json TEXT NOT NULL DEFAULT '[]',
+      image_emoji TEXT NOT NULL DEFAULT '📦',
+      image_url TEXT NOT NULL DEFAULT '',
+      popular INTEGER NOT NULL DEFAULT 0,
+      rating REAL NOT NULL DEFAULT 4.5,
+      is_available INTEGER NOT NULL DEFAULT 1,
+      weight_kg REAL NOT NULL DEFAULT 0.5,
+      FOREIGN KEY(store_id) REFERENCES stores(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS drivers (
+      user_id TEXT PRIMARY KEY,
+      vehicle_type TEXT NOT NULL CHECK(vehicle_type IN ('motorcycle', 'car', 'bicycle')),
+      plate_number TEXT NOT NULL,
+      is_online INTEGER NOT NULL DEFAULT 1,
+      is_available INTEGER NOT NULL DEFAULT 1,
+      lat REAL NOT NULL,
+      lng REAL NOT NULL,
+      heading REAL NOT NULL DEFAULT 0,
+      speed_kmh REAL NOT NULL DEFAULT 0,
+      rating REAL NOT NULL DEFAULT 4.8,
+      completed_trips INTEGER NOT NULL DEFAULT 0,
+      total_earnings REAL NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS user_preferences (
+      user_id TEXT PRIMARY KEY,
+      favorite_categories_json TEXT NOT NULL DEFAULT '[]',
+      preferred_tags_json TEXT NOT NULL DEFAULT '[]',
+      price_tier TEXT NOT NULL DEFAULT 'balanced',
+      delivery_priority TEXT NOT NULL DEFAULT 'balanced',
+      dietary_notes TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS user_preference_signals (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      signal_type TEXT NOT NULL,
+      category TEXT,
+      tags_json TEXT NOT NULL DEFAULT '[]',
+      store_id TEXT,
+      product_id TEXT,
+      weight REAL NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS orders (
+      id TEXT PRIMARY KEY,
+      customer_id TEXT NOT NULL,
+      store_id TEXT NOT NULL,
+      driver_id TEXT,
+      status TEXT NOT NULL,
+      items_json TEXT NOT NULL,
+      subtotal REAL NOT NULL,
+      delivery_fee REAL NOT NULL,
+      promo_code TEXT,
+      discount_amount REAL NOT NULL DEFAULT 0,
+      total REAL NOT NULL,
+      delivery_address TEXT NOT NULL,
+      delivery_lat REAL NOT NULL,
+      delivery_lng REAL NOT NULL,
+      delivery_details_json TEXT,
+      payment_method TEXT NOT NULL DEFAULT 'cash',
+      notes TEXT NOT NULL DEFAULT '',
+      rejected_driver_ids_json TEXT NOT NULL DEFAULT '[]',
+      dispatch_score_json TEXT,
+      timeline_json TEXT NOT NULL DEFAULT '[]',
+      rating_given_json TEXT,
+      ai_assisted INTEGER NOT NULL DEFAULT 0,
+      eta_minutes INTEGER NOT NULL DEFAULT 25,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY(customer_id) REFERENCES users(id),
+      FOREIGN KEY(store_id) REFERENCES stores(id),
+      FOREIGN KEY(driver_id) REFERENCES users(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS order_messages (
+      id TEXT PRIMARY KEY,
+      order_id TEXT NOT NULL,
+      sender_id TEXT NOT NULL,
+      sender_role TEXT NOT NULL,
+      sender_name TEXT NOT NULL,
+      text TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY(order_id) REFERENCES orders(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS order_reviews (
+      id TEXT PRIMARY KEY,
+      order_id TEXT NOT NULL UNIQUE,
+      customer_id TEXT NOT NULL,
+      store_id TEXT NOT NULL,
+      driver_id TEXT,
+      store_rating INTEGER NOT NULL,
+      driver_rating INTEGER NOT NULL,
+      comment TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      FOREIGN KEY(order_id) REFERENCES orders(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS promo_codes (
+      code TEXT PRIMARY KEY,
+      description_ar TEXT NOT NULL,
+      description_en TEXT NOT NULL,
+      discount_type TEXT NOT NULL CHECK(discount_type IN ('percent', 'fixed', 'free_delivery')),
+      value REAL NOT NULL,
+      min_order REAL NOT NULL DEFAULT 0,
+      max_discount REAL,
+      is_active INTEGER NOT NULL DEFAULT 1
+    );
+
+    CREATE TABLE IF NOT EXISTS user_favorites (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      target_type TEXT NOT NULL CHECK(target_type IN ('store', 'product')),
+      target_id TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      UNIQUE(user_id, target_type, target_id),
+      FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_orders_customer ON orders(customer_id);
+    CREATE INDEX IF NOT EXISTS idx_orders_driver ON orders(driver_id);
+    CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
+    CREATE INDEX IF NOT EXISTS idx_signals_user ON user_preference_signals(user_id);
+    CREATE INDEX IF NOT EXISTS idx_messages_order ON order_messages(order_id);
+    CREATE INDEX IF NOT EXISTS idx_favorites_user ON user_favorites(user_id);
+  `);
+
+  // Safe idempotent migrations for existing Phase 1 SQLite files
+  ensureColumn(db, 'saved_addresses', 'building', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'saved_addresses', 'floor', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'saved_addresses', 'apartment', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'saved_addresses', 'landmark', "TEXT NOT NULL DEFAULT ''");
+
+  ensureColumn(db, 'stores', 'review_count', 'INTEGER NOT NULL DEFAULT 120');
+  ensureColumn(db, 'stores', 'cover_url', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'stores', 'badge_ar', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'stores', 'badge_en', "TEXT NOT NULL DEFAULT ''");
+
+  ensureColumn(db, 'products', 'image_url', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'products', 'popular', 'INTEGER NOT NULL DEFAULT 0');
+
+  ensureColumn(db, 'orders', 'promo_code', 'TEXT');
+  ensureColumn(db, 'orders', 'discount_amount', 'REAL NOT NULL DEFAULT 0');
+  ensureColumn(db, 'orders', 'delivery_details_json', 'TEXT');
+  ensureColumn(db, 'orders', 'timeline_json', "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(db, 'orders', 'rating_given_json', 'TEXT');
+}

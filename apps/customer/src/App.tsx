@@ -1,0 +1,2406 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { io, type Socket } from 'socket.io-client';
+import {
+  Bot,
+  CheckCircle2,
+  ChevronDown,
+  Clock,
+  Heart,
+  Home,
+  Languages,
+  LogOut,
+  MapPin,
+  MessageSquare,
+  Minus,
+  Navigation,
+  Package,
+  Phone,
+  Plus,
+  RotateCcw,
+  Search,
+  Send,
+  ShoppingBag,
+  Sparkles,
+  Star,
+  Store as StoreIcon,
+  Tag,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  calculateDeliveryFee,
+  DEFAULT_CAIRO_CENTER,
+  haversineDistanceKm,
+  ORDER_STATUS_LABELS,
+  PREFERENCE_TAGS,
+  PRIORITY_LABELS,
+  PRICE_TIER_LABELS,
+  STORE_CATEGORY_LABELS,
+  VEHICLE_LABELS,
+  type AIChatResponse,
+  type AIRecommendation,
+  type LanguageCode,
+  type Order,
+  type OrderMessage,
+  type OrderStatus,
+  type Product,
+  type PromoCode,
+  type SavedAddress,
+  type Store,
+  type StoreCategory,
+  type UserFavorite,
+  type UserPreferences,
+  type UserProfile,
+} from '@carto/shared';
+import { apiRequest } from './api';
+import {
+  AddressPickerModal,
+  type ActiveDeliveryLocation,
+} from './components/AddressPickerModal';
+import { CartoMap, type MapMarker } from './components/CartoMap';
+import { OrderChatDrawer } from './components/OrderChatDrawer';
+import { getText } from './i18n';
+
+type CustomerTab = 'home' | 'ai' | 'cart' | 'orders' | 'prefs';
+
+interface CartEntry {
+  product: Product;
+  quantity: number;
+}
+
+interface ChatMessage {
+  id: string;
+  sender: 'user' | 'ai';
+  text: string;
+  response?: AIChatResponse;
+}
+
+const SOCKET_URL = import.meta.env.VITE_API_URL ?? '';
+
+const ORDER_STEPS: OrderStatus[] = [
+  'assigned',
+  'accepted',
+  'preparing',
+  'picked_up',
+  'on_the_way',
+  'delivered',
+];
+
+function SmartImage({
+  src,
+  alt,
+  emoji,
+  className,
+}: {
+  src?: string;
+  alt: string;
+  emoji: string;
+  className: string;
+}) {
+  const [failed, setFailed] = useState(false);
+  if (!src || failed) {
+    return (
+      <div
+        className={`${className} bg-gradient-to-br from-teal-700 via-emerald-600 to-slate-800 flex items-center justify-center text-4xl select-none`}
+      >
+        {emoji}
+      </div>
+    );
+  }
+  return (
+    <img
+      src={src}
+      alt={alt}
+      loading="lazy"
+      onError={() => setFailed(true)}
+      className={`${className} object-cover`}
+    />
+  );
+}
+
+export default function App() {
+  const [lang, setLang] = useState<LanguageCode>('ar');
+  const t = getText(lang);
+
+  const [token, setToken] = useState<string | null>(() =>
+    localStorage.getItem('carto_customer_token')
+  );
+  const [user, setUser] = useState<UserProfile | null>(null);
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [authForm, setAuthForm] = useState({
+    email: '',
+    password: '',
+    name: '',
+    phone: '+201001234567',
+  });
+  const [authError, setAuthError] = useState('');
+  const [authLoading, setAuthLoading] = useState(false);
+
+  const [tab, setTab] = useState<CustomerTab>('home');
+  const [toast, setToast] = useState<string | null>(null);
+
+  // Structured Delivery Location & Address Picker
+  const [gps, setGps] = useState<ActiveDeliveryLocation>({
+    lat: DEFAULT_CAIRO_CENTER.lat,
+    lng: DEFAULT_CAIRO_CENTER.lng,
+    address: 'وسط البلد - شارع طلعت حرب، القاهرة',
+    label: 'المنزل',
+    building: '14',
+    floor: '4',
+    apartment: '12',
+    landmark: 'بجوار ميدان طلعت حرب',
+  });
+  const [gpsModalOpen, setGpsModalOpen] = useState(false);
+  const [savedAddresses, setSavedAddresses] = useState<SavedAddress[]>([]);
+
+  // Catalog, Promos, Favorites & AI Recommendations
+  const [stores, setStores] = useState<Store[]>([]);
+  const [promos, setPromos] = useState<PromoCode[]>([]);
+  const [favorites, setFavorites] = useState<UserFavorite[]>([]);
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [selectedCategory, setSelectedCategory] = useState<StoreCategory | 'all'>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [recommendations, setRecommendations] = useState<AIRecommendation[]>([]);
+  const [onlineDriversCount, setOnlineDriversCount] = useState<number>(0);
+
+  // Store Modal
+  const [activeStore, setActiveStore] = useState<{
+    store: Store;
+    products: Product[];
+  } | null>(null);
+  const [storeMenuSearch, setStoreMenuSearch] = useState('');
+
+  // Cart & Promo Checkout
+  const [cartStore, setCartStore] = useState<Store | null>(null);
+  const [cartItems, setCartItems] = useState<CartEntry[]>([]);
+  const [paymentMethod, setPaymentMethod] = useState<'cash' | 'card'>('cash');
+  const [orderNotes, setOrderNotes] = useState('');
+  const [promoInput, setPromoInput] = useState('');
+  const [appliedPromo, setAppliedPromo] = useState<{
+    code: string;
+    discountAmount: number;
+  } | null>(null);
+  const [promoError, setPromoError] = useState('');
+  const [aiAssistedOrder, setAiAssistedOrder] = useState(false);
+  const [placingOrder, setPlacingOrder] = useState(false);
+
+  // AI Assistant Chat
+  const [aiMessages, setAiMessages] = useState<ChatMessage[]>([]);
+  const [aiInput, setAiInput] = useState('');
+  const [aiSending, setAiSending] = useState(false);
+
+  // Orders, Live Tracking, In-Order Chat & Ratings
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+  const [showTimeline, setShowTimeline] = useState(false);
+  const [chatOrderId, setChatOrderId] = useState<string | null>(null);
+  const [liveOrderMessages, setLiveOrderMessages] = useState<OrderMessage[]>([]);
+  const [liveDriverPos, setLiveDriverPos] = useState<
+    Record<string, { lat: number; lng: number }>
+  >({});
+
+  // Review draft for delivered order
+  const [reviewDraft, setReviewDraft] = useState({
+    storeRating: 5,
+    driverRating: 5,
+    comment: '',
+  });
+  const [submittingReview, setSubmittingReview] = useState(false);
+
+  // Preferences
+  const [prefs, setPrefs] = useState<UserPreferences | null>(null);
+  const [savingPrefs, setSavingPrefs] = useState(false);
+
+  const socketRef = useRef<Socket | null>(null);
+
+  useEffect(() => {
+    document.documentElement.lang = lang;
+    document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
+  }, [lang]);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => {
+      setToast((curr) => (curr === msg ? null : curr));
+    }, 3200);
+  }, []);
+
+  const loadCatalogAndRecs = useCallback(async () => {
+    if (!token) return;
+    try {
+      const [storesRes, recsRes, promosRes, driversRes] = await Promise.all([
+        apiRequest<{ stores: Store[] }>(
+          `/api/stores?lat=${gps.lat}&lng=${gps.lng}&category=${selectedCategory}&search=${encodeURIComponent(
+            searchQuery
+          )}`,
+          {},
+          token
+        ),
+        apiRequest<{ recommendations: AIRecommendation[] }>(
+          `/api/recommendations?lat=${gps.lat}&lng=${gps.lng}&limit=6`,
+          {},
+          token
+        ),
+        apiRequest<{ promos: PromoCode[] }>('/api/promos', {}, token),
+        apiRequest<{ drivers: Array<{ userId: string }> }>(
+          '/api/geo/drivers?onlineOnly=true',
+          {},
+          token
+        ),
+      ]);
+      setStores(storesRes.stores);
+      setRecommendations(recsRes.recommendations);
+      setPromos(promosRes.promos);
+      setOnlineDriversCount(driversRes.drivers.length);
+    } catch {
+      // ignore background error
+    }
+  }, [token, gps.lat, gps.lng, selectedCategory, searchQuery]);
+
+  const loadUserWorkspace = useCallback(async () => {
+    if (!token) return;
+    try {
+      const [meRes, prefsRes, addrRes, ordersRes, favRes] = await Promise.all([
+        apiRequest<{ user: UserProfile }>('/api/auth/me', {}, token),
+        apiRequest<{ preferences: UserPreferences }>('/api/preferences', {}, token),
+        apiRequest<{ addresses: SavedAddress[] }>('/api/addresses', {}, token),
+        apiRequest<{ orders: Order[] }>('/api/orders', {}, token),
+        apiRequest<{ favorites: UserFavorite[] }>('/api/favorites', {}, token),
+      ]);
+      setUser(meRes.user);
+      setPrefs(prefsRes.preferences);
+      setSavedAddresses(addrRes.addresses);
+      setOrders(ordersRes.orders);
+      setFavorites(favRes.favorites);
+      if (ordersRes.orders.length > 0 && !selectedOrderId) {
+        setSelectedOrderId(ordersRes.orders[0].id);
+      }
+    } catch {
+      localStorage.removeItem('carto_customer_token');
+      setToken(null);
+      setUser(null);
+    }
+  }, [token, selectedOrderId]);
+
+  useEffect(() => {
+    if (token) loadUserWorkspace();
+  }, [token, loadUserWorkspace]);
+
+  useEffect(() => {
+    if (token) loadCatalogAndRecs();
+  }, [token, loadCatalogAndRecs]);
+
+  // Socket.IO Real-Time Connection
+  useEffect(() => {
+    if (!user || !token) return;
+    const socket = io(SOCKET_URL || window.location.origin, {
+      auth: { token },
+      transports: ['websocket', 'polling'],
+    });
+    socketRef.current = socket;
+
+    socket.on('connect', () => {
+      socket.emit('join:customer', user.id);
+    });
+
+    const upsertOrder = (incoming: Order) => {
+      setOrders((prev) => {
+        const exists = prev.some((o) => o.id === incoming.id);
+        if (exists) return prev.map((o) => (o.id === incoming.id ? incoming : o));
+        return [incoming, ...prev];
+      });
+    };
+
+    socket.on('order:created', upsertOrder);
+    socket.on('order:updated', upsertOrder);
+    socket.on('order:message', (msg: OrderMessage) => {
+      setLiveOrderMessages((prev) =>
+        prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]
+      );
+      if (msg.senderId !== user.id) {
+        showToast(
+          lang === 'ar'
+            ? `💬 رسالة جديدة من ${msg.senderName}`
+            : `💬 New message from ${msg.senderName}`
+        );
+      }
+    });
+
+    return () => {
+      socket.disconnect();
+      socketRef.current = null;
+    };
+  }, [user, token, lang, showToast]);
+
+  const trackedOrder = useMemo(
+    () => orders.find((o) => o.id === selectedOrderId) ?? orders[0] ?? null,
+    [orders, selectedOrderId]
+  );
+
+  useEffect(() => {
+    const socket = socketRef.current;
+    const driverId = trackedOrder?.driverId;
+    if (!socket || !driverId) return;
+
+    const eventName = `driver:location:${driverId}`;
+    const handler = (payload: { driverId: string; lat: number; lng: number }) => {
+      setLiveDriverPos((prev) => ({
+        ...prev,
+        [payload.driverId]: { lat: payload.lat, lng: payload.lng },
+      }));
+    };
+
+    socket.on(eventName, handler);
+    return () => {
+      socket.off(eventName, handler);
+    };
+  }, [trackedOrder?.driverId]);
+
+  const isFavorited = useCallback(
+    (targetType: 'store' | 'product', targetId: string) =>
+      favorites.some((f) => f.targetType === targetType && f.targetId === targetId),
+    [favorites]
+  );
+
+  const toggleFavorite = async (
+    targetType: 'store' | 'product',
+    targetId: string
+  ) => {
+    if (!token) return;
+    try {
+      const res = await apiRequest<{ favorited: boolean }>(
+        '/api/favorites/toggle',
+        {
+          method: 'POST',
+          body: JSON.stringify({ targetType, targetId }),
+        },
+        token
+      );
+      setFavorites((prev) =>
+        res.favorited
+          ? [...prev, { targetType, targetId }]
+          : prev.filter(
+              (f) => !(f.targetType === targetType && f.targetId === targetId)
+            )
+      );
+      if (res.favorited) {
+        loadCatalogAndRecs();
+      }
+    } catch (err) {
+      showToast((err as Error).message);
+    }
+  };
+
+  const handleAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    setAuthLoading(true);
+    try {
+      const endpoint =
+        authMode === 'login' ? '/api/auth/login' : '/api/auth/register';
+      const body =
+        authMode === 'login'
+          ? { email: authForm.email, password: authForm.password }
+          : { ...authForm, role: 'customer', lang };
+      const res = await apiRequest<{ token: string; user: UserProfile }>(
+        endpoint,
+        { method: 'POST', body: JSON.stringify(body) }
+      );
+      localStorage.setItem('carto_customer_token', res.token);
+      setToken(res.token);
+      setUser(res.user);
+    } catch (err) {
+      setAuthError((err as Error).message);
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleDemoLogin = async () => {
+    setAuthError('');
+    setAuthLoading(true);
+    try {
+      const res = await apiRequest<{ token: string; user: UserProfile }>(
+        '/api/auth/login',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            email: 'customer@carto.app',
+            password: 'carto123',
+          }),
+        }
+      );
+      localStorage.setItem('carto_customer_token', res.token);
+      setToken(res.token);
+      setUser(res.user);
+    } catch (err) {
+      setAuthError((err as Error).message);
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleLogout = () => {
+    localStorage.removeItem('carto_customer_token');
+    setToken(null);
+    setUser(null);
+    setOrders([]);
+    setCartItems([]);
+    setCartStore(null);
+  };
+
+  const openStore = async (storeId: string) => {
+    try {
+      const res = await apiRequest<{ store: Store; products: Product[] }>(
+        `/api/stores/${storeId}?lat=${gps.lat}&lng=${gps.lng}`,
+        {},
+        token
+      );
+      setStoreMenuSearch('');
+      setActiveStore(res);
+    } catch (err) {
+      showToast((err as Error).message);
+    }
+  };
+
+  const getProductQtyInCart = (productId: string) =>
+    cartItems.find((c) => c.product.id === productId)?.quantity ?? 0;
+
+  const addProductToCart = (product: Product, storeObj?: Store) => {
+    const resolvedStore =
+      storeObj ?? stores.find((s) => s.id === product.storeId) ?? null;
+
+    if (cartStore && resolvedStore && cartStore.id !== resolvedStore.id) {
+      setCartStore(resolvedStore);
+      setCartItems([{ product, quantity: 1 }]);
+      setAppliedPromo(null);
+      showToast(
+        lang === 'ar'
+          ? `تم تحديث السلة للطلب من ${resolvedStore.nameAr}`
+          : `Cart switched to ${resolvedStore.nameEn}`
+      );
+      return;
+    }
+
+    if (!cartStore && resolvedStore) setCartStore(resolvedStore);
+
+    setCartItems((prev) => {
+      const existing = prev.find((c) => c.product.id === product.id);
+      if (existing) {
+        return prev.map((c) =>
+          c.product.id === product.id ? { ...c, quantity: c.quantity + 1 } : c
+        );
+      }
+      return [...prev, { product, quantity: 1 }];
+    });
+
+    showToast(
+      lang === 'ar'
+        ? `تمت إضافة "${product.nameAr}" للسلة`
+        : `Added "${product.nameEn}" to cart`
+    );
+  };
+
+  const updateCartQty = (productId: string, delta: number) => {
+    setCartItems((prev) => {
+      const next = prev
+        .map((c) =>
+          c.product.id === productId ? { ...c, quantity: c.quantity + delta } : c
+        )
+        .filter((c) => c.quantity > 0);
+      if (next.length === 0) {
+        setCartStore(null);
+        setAppliedPromo(null);
+      }
+      return next;
+    });
+  };
+
+  const handleRelocateDemo = async (lat: number, lng: number) => {
+    await apiRequest(
+      '/api/geo/relocate-demo-fleet',
+      {
+        method: 'POST',
+        body: JSON.stringify({ lat, lng }),
+      },
+      token
+    );
+    await loadCatalogAndRecs();
+    showToast(
+      lang === 'ar'
+        ? 'تم نقل المتاجر والدليفري التجريبي حول موقعك!'
+        : 'Demo stores & riders relocated around you!'
+    );
+  };
+
+  const handleSendAI = async (customText?: string) => {
+    const message = (customText ?? aiInput).trim();
+    if (!message || !token) return;
+
+    setAiMessages((prev) => [
+      ...prev,
+      { id: `msg-${Date.now()}`, sender: 'user', text: message },
+    ]);
+    if (!customText) setAiInput('');
+    setAiSending(true);
+
+    try {
+      const response = await apiRequest<AIChatResponse>(
+        '/api/ai/chat',
+        {
+          method: 'POST',
+          body: JSON.stringify({ message, lat: gps.lat, lng: gps.lng, lang }),
+        },
+        token
+      );
+      setAiMessages((prev) => [
+        ...prev,
+        {
+          id: `msg-${Date.now() + 1}`,
+          sender: 'ai',
+          text: response.reply,
+          response,
+        },
+      ]);
+      loadUserWorkspace();
+      loadCatalogAndRecs();
+    } catch (err) {
+      showToast((err as Error).message);
+    } finally {
+      setAiSending(false);
+    }
+  };
+
+  const handleApplySmartBundle = (response: AIChatResponse) => {
+    if (!response.quickCartBundle || response.suggestedProducts.length === 0) return;
+    const bundleStore = response.suggestedProducts[0].store;
+    const entries: CartEntry[] = [];
+    for (const item of response.quickCartBundle.items) {
+      const match = response.suggestedProducts.find(
+        (r) => r.product.id === item.productId
+      );
+      if (match) entries.push({ product: match.product, quantity: item.quantity });
+    }
+    if (entries.length > 0) {
+      setCartStore(bundleStore);
+      setCartItems(entries);
+      setAiAssistedOrder(true);
+      setAppliedPromo(null);
+      setTab('cart');
+      showToast(
+        lang === 'ar'
+          ? 'تم تجهيز الباقة الذكية في السلة!'
+          : 'Smart bundle added to your cart!'
+      );
+    }
+  };
+
+  const cartSubtotal = useMemo(
+    () => cartItems.reduce((sum, item) => sum + item.product.price * item.quantity, 0),
+    [cartItems]
+  );
+
+  const cartDistanceKm = useMemo(() => {
+    if (!cartStore) return 0;
+    return haversineDistanceKm(
+      { lat: cartStore.lat, lng: cartStore.lng },
+      { lat: gps.lat, lng: gps.lng }
+    );
+  }, [cartStore, gps.lat, gps.lng]);
+
+  const cartDeliveryFee = useMemo(() => {
+    if (!cartStore) return 0;
+    return calculateDeliveryFee(cartDistanceKm, cartStore.deliveryFeeBase);
+  }, [cartStore, cartDistanceKm]);
+
+  const handleValidatePromo = async (codeOverride?: string) => {
+    const code = (codeOverride ?? promoInput).trim().toUpperCase();
+    if (!code || !token) return;
+    setPromoError('');
+    try {
+      const res = await apiRequest<{
+        valid: boolean;
+        discountAmount: number;
+        reasonAr?: string;
+        reasonEn?: string;
+        promo?: PromoCode;
+      }>(
+        '/api/promos/validate',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            code,
+            subtotal: cartSubtotal,
+            deliveryFee: cartDeliveryFee,
+          }),
+        },
+        token
+      );
+      if (!res.valid || !res.promo) {
+        setAppliedPromo(null);
+        setPromoError(
+          (lang === 'ar' ? res.reasonAr : res.reasonEn) ?? 'Invalid promo'
+        );
+        return;
+      }
+      setPromoInput(res.promo.code);
+      setAppliedPromo({
+        code: res.promo.code,
+        discountAmount: res.discountAmount,
+      });
+      showToast(
+        lang === 'ar'
+          ? `تم تطبيق خصم ${res.discountAmount} ج.م بنجاح!`
+          : `Promo applied (-${res.discountAmount} EGP)!`
+      );
+    } catch (err) {
+      setPromoError((err as Error).message);
+    }
+  };
+
+  const handlePlaceOrder = async () => {
+    if (!token || !cartStore || cartItems.length === 0) return;
+    setPlacingOrder(true);
+    try {
+      const res = await apiRequest<{ order: Order }>(
+        '/api/orders',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            storeId: cartStore.id,
+            items: cartItems.map((c) => ({
+              productId: c.product.id,
+              quantity: c.quantity,
+            })),
+            deliveryAddress: gps.address,
+            deliveryLat: gps.lat,
+            deliveryLng: gps.lng,
+            deliveryDetails: {
+              building: gps.building,
+              floor: gps.floor,
+              apartment: gps.apartment,
+              landmark: gps.landmark,
+            },
+            promoCode: appliedPromo?.code,
+            paymentMethod,
+            notes: orderNotes,
+            aiAssisted: aiAssistedOrder,
+          }),
+        },
+        token
+      );
+      setOrders((prev) => [res.order, ...prev]);
+      setSelectedOrderId(res.order.id);
+      setCartItems([]);
+      setCartStore(null);
+      setAppliedPromo(null);
+      setPromoInput('');
+      setOrderNotes('');
+      setAiAssistedOrder(false);
+      setTab('orders');
+      loadUserWorkspace();
+      showToast(
+        lang === 'ar'
+          ? `تم إرسال الطلب ${res.order.id} وتعيين أقرب دليفري!`
+          : `Order ${res.order.id} placed & nearest driver dispatched!`
+      );
+    } catch (err) {
+      showToast((err as Error).message);
+    } finally {
+      setPlacingOrder(false);
+    }
+  };
+
+  const handleReorder = async (order: Order) => {
+    try {
+      const storeRes = await apiRequest<{ store: Store; products: Product[] }>(
+        `/api/stores/${order.storeId}?lat=${gps.lat}&lng=${gps.lng}`,
+        {},
+        token
+      );
+      const entries: CartEntry[] = [];
+      for (const item of order.items) {
+        const match = storeRes.products.find((p) => p.id === item.productId);
+        if (match) entries.push({ product: match, quantity: item.quantity });
+      }
+      if (entries.length > 0) {
+        setCartStore(storeRes.store);
+        setCartItems(entries);
+        setAppliedPromo(null);
+        setTab('cart');
+        showToast(
+          lang === 'ar'
+            ? 'تمت إعادة إضافة طلبك للسلة!'
+            : 'Items added back to your cart!'
+        );
+      }
+    } catch (err) {
+      showToast((err as Error).message);
+    }
+  };
+
+  const handleSubmitReview = async (orderId: string) => {
+    if (!token) return;
+    setSubmittingReview(true);
+    try {
+      const res = await apiRequest<{ order: Order }>(
+        `/api/orders/${orderId}/review`,
+        {
+          method: 'POST',
+          body: JSON.stringify(reviewDraft),
+        },
+        token
+      );
+      setOrders((prev) => prev.map((o) => (o.id === orderId ? res.order : o)));
+      loadCatalogAndRecs();
+      showToast(
+        lang === 'ar' ? 'شكراً لتقييمك! تم تحديث التقييمات' : 'Thanks for rating!'
+      );
+    } catch (err) {
+      showToast((err as Error).message);
+    } finally {
+      setSubmittingReview(false);
+    }
+  };
+
+  const handleSavePrefs = async () => {
+    if (!token || !prefs) return;
+    setSavingPrefs(true);
+    try {
+      const res = await apiRequest<{ preferences: UserPreferences }>(
+        '/api/preferences',
+        {
+          method: 'PUT',
+          body: JSON.stringify({
+            favoriteCategories: prefs.favoriteCategories,
+            preferredTags: prefs.preferredTags,
+            priceTier: prefs.priceTier,
+            deliveryPriority: prefs.deliveryPriority,
+            dietaryNotes: prefs.dietaryNotes,
+          }),
+        },
+        token
+      );
+      setPrefs(res.preferences);
+      await loadCatalogAndRecs();
+      showToast(t.savedSuccess);
+    } catch (err) {
+      showToast((err as Error).message);
+    } finally {
+      setSavingPrefs(false);
+    }
+  };
+
+  const visibleStores = useMemo(() => {
+    if (!favoritesOnly) return stores;
+    return stores.filter((s) => isFavorited('store', s.id));
+  }, [stores, favoritesOnly, isFavorited]);
+
+  const filteredStoreProducts = useMemo(() => {
+    if (!activeStore) return [];
+    const q = storeMenuSearch.trim().toLowerCase();
+    if (!q) return activeStore.products;
+    return activeStore.products.filter(
+      (p) =>
+        p.nameAr.toLowerCase().includes(q) ||
+        p.nameEn.toLowerCase().includes(q) ||
+        p.descriptionAr.toLowerCase().includes(q) ||
+        p.descriptionEn.toLowerCase().includes(q)
+    );
+  }, [activeStore, storeMenuSearch]);
+
+  // Auth Screen
+  if (!token || !user) {
+    return (
+      <div className="min-h-screen bg-slate-950 relative overflow-hidden flex items-center justify-center p-4">
+        <div className="absolute -top-32 -start-32 w-96 h-96 bg-teal-600/30 rounded-full blur-3xl" />
+        <div className="absolute -bottom-32 -end-32 w-96 h-96 bg-orange-500/20 rounded-full blur-3xl" />
+
+        <div className="relative w-full max-w-md bg-white/95 backdrop-blur-xl rounded-3xl shadow-2xl p-6 sm:p-8 space-y-6 border border-white/40">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-teal-600 to-emerald-500 text-white flex items-center justify-center text-2xl shadow-lg">
+                🛒
+              </div>
+              <div>
+                <h1 className="text-2xl font-extrabold text-slate-900">
+                  {lang === 'ar' ? 'كارتو | Carto' : 'Carto'}
+                </h1>
+                <p className="text-xs text-slate-500">{t.tagline}</p>
+              </div>
+            </div>
+            <button
+              onClick={() => setLang(lang === 'ar' ? 'en' : 'ar')}
+              className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold flex items-center gap-1"
+            >
+              <Languages className="w-4 h-4" />
+              {lang === 'ar' ? 'EN' : 'عربي'}
+            </button>
+          </div>
+
+          <div>
+            <h2 className="text-xl font-extrabold text-slate-900">{t.loginTitle}</h2>
+            <p className="text-sm text-slate-500 mt-1">{t.loginSubtitle}</p>
+          </div>
+
+          {authError && (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-sm">
+              {authError}
+            </div>
+          )}
+
+          <form onSubmit={handleAuthSubmit} className="space-y-3">
+            {authMode === 'register' && (
+              <>
+                <input
+                  type="text"
+                  required
+                  placeholder={t.name}
+                  value={authForm.name}
+                  onChange={(e) => setAuthForm({ ...authForm, name: e.target.value })}
+                  className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-teal-500 text-sm"
+                />
+                <input
+                  type="text"
+                  required
+                  placeholder={t.phone}
+                  value={authForm.phone}
+                  onChange={(e) => setAuthForm({ ...authForm, phone: e.target.value })}
+                  className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-teal-500 text-sm"
+                />
+              </>
+            )}
+            <input
+              type="email"
+              required
+              placeholder={t.email}
+              value={authForm.email}
+              onChange={(e) => setAuthForm({ ...authForm, email: e.target.value })}
+              className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-teal-500 text-sm"
+            />
+            <input
+              type="password"
+              required
+              placeholder={t.password}
+              value={authForm.password}
+              onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })}
+              className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-teal-500 text-sm"
+            />
+            <button
+              type="submit"
+              disabled={authLoading}
+              className="w-full py-3.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-extrabold shadow-lg transition disabled:opacity-60"
+            >
+              {authMode === 'login' ? t.loginBtn : t.registerBtn}
+            </button>
+          </form>
+
+          <button
+            onClick={handleDemoLogin}
+            disabled={authLoading}
+            className="w-full py-3.5 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white font-extrabold shadow-md transition flex items-center justify-center gap-2 text-sm"
+          >
+            <Sparkles className="w-4 h-4" />
+            {t.demoLogin}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setAuthMode(authMode === 'login' ? 'register' : 'login')}
+            className="w-full text-center text-sm text-teal-700 font-bold hover:underline"
+          >
+            {authMode === 'login' ? t.switchRegister : t.switchLogin}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const cartCount = cartItems.reduce((sum, i) => sum + i.quantity, 0);
+  const effectiveTotal = Math.max(
+    0,
+    cartSubtotal + cartDeliveryFee - (appliedPromo?.discountAmount ?? 0)
+  );
+
+  // Tracking Map Markers & Live Telemetry
+  const trackingMarkers: MapMarker[] = [];
+  const trackingLine: Array<[number, number]> = [];
+  let liveDriverDistKm: number | null = null;
+  if (trackedOrder) {
+    if (trackedOrder.storeLat != null && trackedOrder.storeLng != null) {
+      trackingMarkers.push({
+        id: 'store',
+        lat: trackedOrder.storeLat,
+        lng: trackedOrder.storeLng,
+        label:
+          lang === 'ar'
+            ? trackedOrder.storeNameAr ?? 'المتجر'
+            : trackedOrder.storeNameEn ?? 'Store',
+        emoji: '🏪',
+        color: '#2563EB',
+      });
+      trackingLine.push([trackedOrder.storeLat, trackedOrder.storeLng]);
+    }
+    trackingMarkers.push({
+      id: 'customer',
+      lat: trackedOrder.deliveryLat,
+      lng: trackedOrder.deliveryLng,
+      label: lang === 'ar' ? 'موقعك' : 'Your Location',
+      emoji: '📍',
+      color: '#EA580C',
+    });
+    trackingLine.push([trackedOrder.deliveryLat, trackedOrder.deliveryLng]);
+
+    if (trackedOrder.driverId) {
+      const livePos = liveDriverPos[trackedOrder.driverId];
+      const dLat = livePos?.lat ?? trackedOrder.driverLat;
+      const dLng = livePos?.lng ?? trackedOrder.driverLng;
+      if (dLat != null && dLng != null) {
+        liveDriverDistKm = haversineDistanceKm(
+          { lat: dLat, lng: dLng },
+          { lat: trackedOrder.deliveryLat, lng: trackedOrder.deliveryLng }
+        );
+        trackingMarkers.push({
+          id: 'driver',
+          lat: dLat,
+          lng: dLng,
+          label: trackedOrder.driverName ?? 'Driver',
+          emoji: trackedOrder.driverVehicle
+            ? VEHICLE_LABELS[trackedOrder.driverVehicle].emoji
+            : '🛵',
+          color: '#059669',
+          pulse: !['delivered', 'cancelled'].includes(trackedOrder.status),
+        });
+      }
+    }
+  }
+
+  const addressSummaryLine = [
+    gps.address,
+    gps.building ? `${lang === 'ar' ? 'عمارة' : 'Bldg'} ${gps.building}` : '',
+    gps.floor ? `${lang === 'ar' ? 'دور' : 'Fl'} ${gps.floor}` : '',
+    gps.apartment ? `${lang === 'ar' ? 'شقة' : 'Apt'} ${gps.apartment}` : '',
+  ]
+    .filter(Boolean)
+    .join(' • ');
+
+  return (
+    <div className="min-h-screen bg-slate-50 pb-24">
+      {/* Toast */}
+      {toast && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[60] bg-slate-900 text-white px-5 py-3 rounded-2xl shadow-2xl text-xs sm:text-sm font-bold flex items-center gap-2 border border-slate-700">
+          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          <span>{toast}</span>
+        </div>
+      )}
+
+      {/* Pro Glass Sticky Top Bar */}
+      <header className="sticky top-0 z-30 bg-white/90 backdrop-blur-lg border-b border-slate-200/80 shadow-sm">
+        <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-teal-600 to-emerald-500 text-white flex items-center justify-center text-xl shadow-md shrink-0">
+              🛒
+            </div>
+            <button
+              onClick={() => setGpsModalOpen(true)}
+              className="text-start min-w-0 hover:bg-slate-100 rounded-2xl px-2.5 py-1.5 transition group"
+            >
+              <div className="text-[11px] text-teal-700 font-bold flex items-center gap-1">
+                <MapPin className="w-3.5 h-3.5" />
+                <span>
+                  {t.currentLocation} ({gps.label || (lang === 'ar' ? 'موقعي' : 'Pin')})
+                </span>
+                <ChevronDown className="w-3.5 h-3.5 group-hover:translate-y-0.5 transition" />
+              </div>
+              <div className="text-xs sm:text-sm font-extrabold text-slate-900 truncate max-w-[200px] sm:max-w-md">
+                {addressSummaryLine}
+              </div>
+            </button>
+          </div>
+
+          {/* Desktop Quick Nav */}
+          <div className="hidden md:flex items-center gap-1.5 bg-slate-100 p-1 rounded-2xl">
+            {(
+              [
+                { id: 'home', label: t.tabHome },
+                { id: 'ai', label: t.tabAI },
+                { id: 'orders', label: t.tabOrders },
+                { id: 'prefs', label: t.tabPrefs },
+              ] as const
+            ).map((navItem) => (
+              <button
+                key={navItem.id}
+                onClick={() => setTab(navItem.id)}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition ${
+                  tab === navItem.id
+                    ? 'bg-white text-teal-700 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {navItem.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 text-[11px] font-extrabold border border-emerald-200">
+              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+              {onlineDriversCount}{' '}
+              {lang === 'ar' ? 'كباتن قريبين' : 'riders online'}
+            </span>
+            <button
+              onClick={() => setTab('cart')}
+              className="relative px-3 py-2 rounded-xl bg-slate-900 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-sm hover:bg-slate-800"
+            >
+              <ShoppingBag className="w-4 h-4 text-emerald-400" />
+              <span className="hidden sm:inline">{t.tabCart}</span>
+              {cartCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-orange-500 text-white text-[10px]">
+                  {cartCount}
+                </span>
+              )}
+            </button>
+            <button
+              onClick={() => setLang(lang === 'ar' ? 'en' : 'ar')}
+              className="px-2.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-extrabold"
+            >
+              {lang === 'ar' ? 'EN' : 'AR'}
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-6xl mx-auto px-4 py-5 space-y-6">
+        {tab === 'home' && (
+          <>
+            {/* Flagship Hero Banner */}
+            <div className="relative overflow-hidden bg-gradient-to-br from-slate-900 via-teal-900 to-emerald-800 rounded-3xl p-5 sm:p-7 text-white shadow-xl">
+              <div className="absolute -end-10 -top-10 w-56 h-56 bg-emerald-400/20 rounded-full blur-2xl" />
+              <div className="relative grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
+                <div className="lg:col-span-7 space-y-3">
+                  <div className="inline-flex items-center gap-1.5 bg-white/15 backdrop-blur px-3 py-1 rounded-full text-xs font-bold">
+                    <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                    {lang === 'ar'
+                      ? 'الجيل الجديد من التوصيل الذكي'
+                      : 'Next-Gen AI + GPS Delivery'}
+                  </div>
+                  <h2 className="text-xl sm:text-3xl font-extrabold leading-tight">
+                    {lang === 'ar'
+                      ? `أهلاً ${user.name.split(' ')[0]}! اطلب كل ما تحتاجه في دقائق`
+                      : `Hey ${user.name.split(' ')[0]}! Everything delivered in minutes`}
+                  </h2>
+                  <p className="text-xs sm:text-sm text-teal-100 max-w-xl">
+                    {lang === 'ar'
+                      ? 'حدّد موقعك بدقة على الخريطة، اسأل المساعد الذكي، وتتبع أقرب دليفري لحظة بلحظة مع محادثة مباشرة.'
+                      : 'Pin your exact address on the map, ask Carto AI, and track the nearest rider live with direct chat.'}
+                  </p>
+
+                  {/* Search + AI Trigger */}
+                  <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+                    <div className="relative flex-1">
+                      <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3.5" />
+                      <input
+                        type="text"
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        placeholder={t.searchPlaceholder}
+                        className="w-full ps-10 pe-4 py-3 rounded-2xl bg-white text-slate-900 text-sm font-semibold focus:outline-none shadow-lg"
+                      />
+                    </div>
+                    <button
+                      onClick={() => setTab('ai')}
+                      className="px-5 py-3 rounded-2xl bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white font-extrabold text-sm shadow-lg flex items-center justify-center gap-2 shrink-0"
+                    >
+                      <Bot className="w-4 h-4" />
+                      {t.aiAssistantTitle}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Live Promo Cards */}
+                <div className="lg:col-span-5 grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-1 gap-2">
+                  {promos.slice(0, 3).map((promo) => (
+                    <button
+                      key={promo.code}
+                      onClick={() => {
+                        setPromoInput(promo.code);
+                        showToast(
+                          lang === 'ar'
+                            ? `تم نسخ الكود ${promo.code} — استخدمه في السلة!`
+                            : `Copied promo ${promo.code} for checkout!`
+                        );
+                      }}
+                      className="text-start bg-white/10 hover:bg-white/15 backdrop-blur border border-white/15 rounded-2xl p-3 transition flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <Tag className="w-3.5 h-3.5 text-amber-300" />
+                          <span className="font-extrabold text-xs tracking-wider text-amber-300">
+                            {promo.code}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-teal-50 truncate mt-0.5">
+                          {lang === 'ar' ? promo.descriptionAr : promo.descriptionEn}
+                        </p>
+                      </div>
+                      <span className="px-2 py-1 rounded-lg bg-white/20 text-[10px] font-bold shrink-0">
+                        {lang === 'ar' ? 'استخدم' : 'Use'}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Category Cards & Favorites Toggle */}
+            <div className="flex items-center gap-2.5 overflow-x-auto pb-1">
+              <button
+                onClick={() => setSelectedCategory('all')}
+                className={`px-4 py-2.5 rounded-2xl text-xs font-extrabold whitespace-nowrap border transition ${
+                  selectedCategory === 'all'
+                    ? 'bg-slate-900 text-white border-slate-900 shadow-md'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                ✨ {t.allCategories}
+              </button>
+              {(Object.keys(STORE_CATEGORY_LABELS) as StoreCategory[]).map((cat) => {
+                const info = STORE_CATEGORY_LABELS[cat];
+                return (
+                  <button
+                    key={cat}
+                    onClick={() => setSelectedCategory(cat)}
+                    className={`px-4 py-2.5 rounded-2xl text-xs font-extrabold whitespace-nowrap border transition ${
+                      selectedCategory === cat
+                        ? 'bg-teal-600 text-white border-teal-600 shadow-md'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {info.emoji} {lang === 'ar' ? info.ar : info.en}
+                  </button>
+                );
+              })}
+              <button
+                onClick={() => setFavoritesOnly(!favoritesOnly)}
+                className={`px-4 py-2.5 rounded-2xl text-xs font-extrabold whitespace-nowrap border transition flex items-center gap-1.5 ${
+                  favoritesOnly
+                    ? 'bg-rose-600 text-white border-rose-600 shadow-md'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                <Heart className={`w-3.5 h-3.5 ${favoritesOnly ? 'fill-white' : ''}`} />
+                {t.favoritesOnly}
+              </button>
+            </div>
+
+            {/* AI Curated Products Carousel */}
+            {recommendations.length > 0 && (
+              <section className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-lg font-extrabold text-slate-900 flex items-center gap-2">
+                    <Sparkles className="w-5 h-5 text-amber-500" />
+                    {t.aiForYou}
+                  </h3>
+                  <button
+                    onClick={() => setTab('prefs')}
+                    className="text-xs font-bold text-teal-700 hover:underline"
+                  >
+                    {lang === 'ar' ? 'تخصيص تفضيلاتك ←' : 'Tune preferences →'}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {recommendations.slice(0, 6).map((rec) => {
+                    const liked = isFavorited('product', rec.product.id);
+                    return (
+                      <div
+                        key={rec.product.id}
+                        className="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-sm hover:shadow-lg transition flex flex-col"
+                      >
+                        <div className="relative h-36">
+                          <SmartImage
+                            src={rec.product.imageUrl}
+                            alt={rec.product.nameEn}
+                            emoji={rec.product.imageEmoji}
+                            className="w-full h-full"
+                          />
+                          <div className="absolute inset-0 bg-gradient-to-t from-slate-950/60 via-transparent to-transparent" />
+                          <span className="absolute top-3 start-3 px-2.5 py-1 rounded-full bg-amber-400 text-slate-950 text-[11px] font-extrabold shadow">
+                            ✨ {rec.matchScore}% {t.matchPct}
+                          </span>
+                          <button
+                            onClick={() => toggleFavorite('product', rec.product.id)}
+                            className="absolute top-3 end-3 w-8 h-8 rounded-full bg-white/90 backdrop-blur flex items-center justify-center shadow"
+                          >
+                            <Heart
+                              className={`w-4 h-4 ${
+                                liked ? 'fill-rose-500 text-rose-500' : 'text-slate-600'
+                              }`}
+                            />
+                          </button>
+                          <div className="absolute bottom-2.5 start-3 text-white text-xs font-bold">
+                            {lang === 'ar' ? rec.store.nameAr : rec.store.nameEn}
+                          </div>
+                        </div>
+
+                        <div className="p-4 flex-1 flex flex-col justify-between gap-3">
+                          <div>
+                            <h4 className="font-extrabold text-sm text-slate-900">
+                              {lang === 'ar' ? rec.product.nameAr : rec.product.nameEn}
+                            </h4>
+                            <p className="text-[11px] text-teal-700 font-semibold mt-1">
+                              {lang === 'ar' ? rec.reasonAr : rec.reasonEn}
+                            </p>
+                          </div>
+                          <div className="flex items-center justify-between pt-2 border-t border-slate-100">
+                            <span className="font-extrabold text-base text-slate-900">
+                              {rec.product.price}{' '}
+                              <span className="text-xs font-semibold text-slate-500">
+                                {t.egp}
+                              </span>
+                            </span>
+                            <button
+                              onClick={() => addProductToCart(rec.product, rec.store)}
+                              className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-extrabold shadow-sm"
+                            >
+                              + {t.addToCart}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {/* Nearby Stores Grid */}
+            <section className="space-y-3">
+              <h3 className="text-lg font-extrabold text-slate-900 flex items-center gap-2">
+                <StoreIcon className="w-5 h-5 text-teal-600" />
+                {t.nearbyStores} ({visibleStores.length})
+              </h3>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {visibleStores.map((s) => {
+                  const liked = isFavorited('store', s.id);
+                  return (
+                    <div
+                      key={s.id}
+                      onClick={() => openStore(s.id)}
+                      className="cursor-pointer group bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-sm hover:shadow-xl hover:border-teal-400 transition flex flex-col"
+                    >
+                      <div className="relative h-40 overflow-hidden">
+                        <SmartImage
+                          src={s.coverUrl}
+                          alt={s.nameEn}
+                          emoji={s.imageEmoji}
+                          className="w-full h-full group-hover:scale-105 transition duration-500"
+                        />
+                        <div className="absolute inset-0 bg-gradient-to-t from-slate-950/75 via-slate-950/15 to-transparent" />
+                        {(s.badgeAr || s.badgeEn) && (
+                          <span className="absolute top-3 start-3 px-2.5 py-1 rounded-full bg-white/95 text-slate-900 text-[11px] font-extrabold shadow">
+                            {lang === 'ar' ? s.badgeAr : s.badgeEn}
+                          </span>
+                        )}
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleFavorite('store', s.id);
+                          }}
+                          className="absolute top-3 end-3 w-8 h-8 rounded-full bg-white/90 backdrop-blur flex items-center justify-center shadow"
+                        >
+                          <Heart
+                            className={`w-4 h-4 ${
+                              liked ? 'fill-rose-500 text-rose-500' : 'text-slate-600'
+                            }`}
+                          />
+                        </button>
+                        <div className="absolute bottom-3 start-3 end-3 flex items-end justify-between text-white">
+                          <div className="min-w-0">
+                            <h4 className="font-extrabold text-base truncate">
+                              {s.imageEmoji} {lang === 'ar' ? s.nameAr : s.nameEn}
+                            </h4>
+                            <p className="text-[11px] text-slate-200 truncate">
+                              {lang === 'ar' ? s.addressAr : s.addressEn}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="p-4 space-y-2.5 flex-1 flex flex-col justify-between">
+                        <p className="text-xs text-slate-500 line-clamp-2">
+                          {lang === 'ar' ? s.descriptionAr : s.descriptionEn}
+                        </p>
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs font-bold">
+                          <span className="inline-flex items-center gap-1 text-amber-600">
+                            <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                            {s.rating} ({s.reviewCount})
+                          </span>
+                          <div className="flex items-center gap-2 text-[11px]">
+                            {s.distanceKm != null && (
+                              <span className="bg-teal-50 text-teal-700 px-2 py-0.5 rounded-lg">
+                                📍 {s.distanceKm} {t.km}
+                              </span>
+                            )}
+                            {s.etaMinutes != null && (
+                              <span className="bg-slate-100 text-slate-700 px-2 py-0.5 rounded-lg">
+                                ⏱️ {s.etaMinutes} {t.min}
+                              </span>
+                            )}
+                            {s.estimatedDeliveryFee != null && (
+                              <span className="bg-orange-50 text-orange-700 px-2 py-0.5 rounded-lg">
+                                {s.estimatedDeliveryFee} {t.egp}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          </>
+        )}
+
+        {tab === 'ai' && (
+          <section className="max-w-3xl mx-auto space-y-4">
+            <div className="bg-gradient-to-r from-slate-900 to-teal-900 text-white rounded-3xl p-5 shadow-lg space-y-3">
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-white/15 flex items-center justify-center">
+                  <Bot className="w-6 h-6 text-emerald-300" />
+                </div>
+                <div>
+                  <h2 className="font-extrabold text-lg">{t.aiAssistantTitle}</h2>
+                  <p className="text-xs text-teal-100">
+                    {lang === 'ar'
+                      ? 'يفهم طلبك بالعربية أو الإنجليزية ويرشح أفضل باقة قريبة تناسب تفضيلاتك'
+                      : 'Understands Arabic/English and builds smart bundles near your GPS'}
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {(lang === 'ar'
+                  ? [
+                      'عشاء صحي وسريع',
+                      'أقرب صيدلية فيها مسكن للصداع',
+                      'مقاضي فطار للبيت',
+                      'قهوة مثلجة وحلو بسعر اقتصادي',
+                    ]
+                  : [
+                      'Healthy fast dinner',
+                      'Nearest pharmacy headache medicine',
+                      'Daily breakfast groceries',
+                      'Iced coffee budget friendly',
+                    ]
+                ).map((prompt) => (
+                  <button
+                    key={prompt}
+                    onClick={() => handleSendAI(prompt)}
+                    className="px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold transition"
+                  >
+                    ✨ {prompt}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              {aiMessages.length === 0 && (
+                <div className="bg-white rounded-3xl border border-slate-200 p-10 text-center text-slate-400 text-sm">
+                  {lang === 'ar'
+                    ? 'اكتب طلبك بالأسفل وسيتولى الذكاء الاصطناعي تجهيز اختياراتك'
+                    : 'Type what you need below and Carto AI will curate options for you'}
+                </div>
+              )}
+
+              {aiMessages.map((msg) => (
+                <div
+                  key={msg.id}
+                  className={`flex ${
+                    msg.sender === 'user' ? 'justify-end' : 'justify-start'
+                  }`}
+                >
+                  <div
+                    className={`max-w-[92%] rounded-3xl p-4 shadow-sm space-y-3 ${
+                      msg.sender === 'user'
+                        ? 'bg-teal-600 text-white'
+                        : 'bg-white border border-slate-200 text-slate-800'
+                    }`}
+                  >
+                    <p className="text-sm leading-relaxed">{msg.text}</p>
+
+                    {msg.response && msg.response.suggestedProducts.length > 0 && (
+                      <div className="space-y-2 pt-1">
+                        {msg.response.suggestedProducts.map((rec) => (
+                          <div
+                            key={rec.product.id}
+                            className="flex items-center justify-between gap-3 bg-slate-50 rounded-2xl p-2.5 border border-slate-200"
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <SmartImage
+                                src={rec.product.imageUrl}
+                                alt={rec.product.nameEn}
+                                emoji={rec.product.imageEmoji}
+                                className="w-12 h-12 rounded-xl shrink-0"
+                              />
+                              <div className="min-w-0">
+                                <div className="text-xs font-extrabold text-slate-900 truncate">
+                                  {lang === 'ar' ? rec.product.nameAr : rec.product.nameEn}
+                                </div>
+                                <div className="text-[11px] text-slate-500">
+                                  {lang === 'ar' ? rec.store.nameAr : rec.store.nameEn} •{' '}
+                                  {rec.product.price} {t.egp} ({rec.matchScore}%)
+                                </div>
+                              </div>
+                            </div>
+                            <button
+                              onClick={() => addProductToCart(rec.product, rec.store)}
+                              className="px-3 py-1.5 rounded-xl bg-teal-600 text-white text-xs font-bold shrink-0"
+                            >
+                              +
+                            </button>
+                          </div>
+                        ))}
+
+                        {msg.response.quickCartBundle && (
+                          <button
+                            onClick={() => handleApplySmartBundle(msg.response!)}
+                            className="w-full py-3 rounded-2xl bg-gradient-to-r from-orange-500 to-amber-500 text-white text-xs font-extrabold flex items-center justify-center gap-2 shadow"
+                          >
+                            <ShoppingBag className="w-4 h-4" />
+                            {t.addBundle} ({msg.response.quickCartBundle.bundleTotal}{' '}
+                            {t.egp})
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleSendAI();
+              }}
+              className="flex items-center gap-2 bg-white p-2.5 rounded-2xl border border-slate-200 shadow-sm"
+            >
+              <input
+                type="text"
+                value={aiInput}
+                onChange={(e) => setAiInput(e.target.value)}
+                placeholder={t.aiPlaceholder}
+                className="flex-1 px-3 py-2 text-sm focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={aiSending}
+                className="px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-extrabold flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <Send className="w-4 h-4" />
+                {t.send}
+              </button>
+            </form>
+          </section>
+        )}
+
+        {tab === 'cart' && (
+          <section className="max-w-3xl mx-auto space-y-4">
+            <h2 className="text-xl font-extrabold text-slate-900">{t.cartTitle}</h2>
+            {cartItems.length === 0 || !cartStore ? (
+              <div className="bg-white rounded-3xl border border-slate-200 p-12 text-center space-y-3">
+                <div className="text-5xl">🛒</div>
+                <p className="text-slate-500 font-bold">{t.cartEmpty}</p>
+                <button
+                  onClick={() => setTab('home')}
+                  className="px-6 py-2.5 rounded-2xl bg-teal-600 text-white text-sm font-extrabold"
+                >
+                  {t.tabHome}
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {/* Delivery Address Card */}
+                <div className="bg-white rounded-3xl border border-slate-200 p-4 flex items-start justify-between gap-3 shadow-sm">
+                  <div className="flex items-start gap-3">
+                    <div className="w-10 h-10 rounded-2xl bg-teal-50 text-teal-700 flex items-center justify-center shrink-0">
+                      <MapPin className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <div className="text-xs font-bold text-teal-700">
+                        {t.currentLocation} ({gps.label || (lang === 'ar' ? 'العنوان' : 'Pin')})
+                      </div>
+                      <div className="font-extrabold text-sm text-slate-900">
+                        {addressSummaryLine}
+                      </div>
+                      {gps.landmark && (
+                        <div className="text-xs text-slate-500 mt-0.5">
+                          {gps.landmark}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => setGpsModalOpen(true)}
+                    className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold shrink-0"
+                  >
+                    {lang === 'ar' ? 'تعديل' : 'Edit'}
+                  </button>
+                </div>
+
+                {/* Store + Cart Items */}
+                <div className="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-sm">
+                  <div className="p-4 border-b border-slate-100 flex items-center justify-between bg-slate-50">
+                    <div className="flex items-center gap-3">
+                      <span className="text-2xl">{cartStore.imageEmoji}</span>
+                      <div>
+                        <div className="font-extrabold text-sm">
+                          {lang === 'ar' ? cartStore.nameAr : cartStore.nameEn}
+                        </div>
+                        <div className="text-xs text-slate-500">
+                          📍 {cartDistanceKm} {t.km}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => {
+                        setCartItems([]);
+                        setCartStore(null);
+                        setAppliedPromo(null);
+                      }}
+                      className="text-rose-500 hover:text-rose-600 p-2"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="divide-y divide-slate-100">
+                    {cartItems.map((entry) => (
+                      <div
+                        key={entry.product.id}
+                        className="p-4 flex items-center justify-between gap-3"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <SmartImage
+                            src={entry.product.imageUrl}
+                            alt={entry.product.nameEn}
+                            emoji={entry.product.imageEmoji}
+                            className="w-12 h-12 rounded-xl shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <div className="font-bold text-sm truncate">
+                              {lang === 'ar'
+                                ? entry.product.nameAr
+                                : entry.product.nameEn}
+                            </div>
+                            <div className="text-xs text-slate-500">
+                              {entry.product.price} {t.egp}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            onClick={() => updateCartQty(entry.product.id, -1)}
+                            className="w-8 h-8 rounded-xl bg-slate-100 flex items-center justify-center"
+                          >
+                            <Minus className="w-3.5 h-3.5" />
+                          </button>
+                          <span className="font-extrabold text-sm w-6 text-center">
+                            {entry.quantity}
+                          </span>
+                          <button
+                            onClick={() => updateCartQty(entry.product.id, 1)}
+                            className="w-8 h-8 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Promo Code Box */}
+                <div className="bg-white rounded-3xl border border-slate-200 p-4 space-y-2.5 shadow-sm">
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={promoInput}
+                      onChange={(e) => setPromoInput(e.target.value.toUpperCase())}
+                      placeholder={t.promoPlaceholder}
+                      className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-bold uppercase focus:outline-none focus:ring-2 focus:ring-teal-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleValidatePromo()}
+                      className="px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-extrabold"
+                    >
+                      {t.applyPromo}
+                    </button>
+                  </div>
+                  {promoError && (
+                    <div className="text-xs text-rose-600 font-bold">{promoError}</div>
+                  )}
+                  <div className="flex flex-wrap gap-1.5">
+                    {promos.map((p) => (
+                      <button
+                        key={p.code}
+                        type="button"
+                        onClick={() => handleValidatePromo(p.code)}
+                        className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[11px] font-bold"
+                      >
+                        🏷️ {p.code}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Payment & Notes */}
+                <div className="bg-white rounded-3xl border border-slate-200 p-4 space-y-3 shadow-sm">
+                  <div className="text-xs font-extrabold text-slate-700">
+                    {t.paymentMethod}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {(['cash', 'card'] as const).map((method) => (
+                      <button
+                        key={method}
+                        onClick={() => setPaymentMethod(method)}
+                        className={`py-2.5 rounded-xl text-xs font-bold border ${
+                          paymentMethod === method
+                            ? 'bg-teal-600 text-white border-teal-600'
+                            : 'bg-slate-50 text-slate-700 border-slate-200'
+                        }`}
+                      >
+                        {method === 'cash' ? `💵 ${t.cash}` : `💳 ${t.card}`}
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    type="text"
+                    value={orderNotes}
+                    onChange={(e) => setOrderNotes(e.target.value)}
+                    placeholder={t.notesPlaceholder}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-teal-500"
+                  />
+                </div>
+
+                {/* Totals */}
+                <div className="bg-white rounded-3xl border border-slate-200 p-4 space-y-2 text-sm shadow-sm">
+                  <div className="flex justify-between text-slate-600">
+                    <span>{t.subtotal}</span>
+                    <span>
+                      {cartSubtotal} {t.egp}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-slate-600">
+                    <span>{t.deliveryFee}</span>
+                    <span>
+                      {cartDeliveryFee} {t.egp}
+                    </span>
+                  </div>
+                  {appliedPromo && (
+                    <div className="flex justify-between text-emerald-700 font-bold">
+                      <span>
+                        {t.discount} ({appliedPromo.code})
+                      </span>
+                      <span>
+                        -{appliedPromo.discountAmount} {t.egp}
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex justify-between font-extrabold text-lg text-slate-900 pt-2 border-t border-slate-100">
+                    <span>{t.total}</span>
+                    <span>
+                      {effectiveTotal} {t.egp}
+                    </span>
+                  </div>
+                </div>
+
+                <button
+                  onClick={handlePlaceOrder}
+                  disabled={placingOrder}
+                  className="w-full py-4 rounded-2xl bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-700 hover:to-emerald-700 text-white font-extrabold shadow-xl flex items-center justify-center gap-2 disabled:opacity-50"
+                >
+                  <Navigation className="w-4 h-4" />
+                  {t.placeOrder}
+                </button>
+              </div>
+            )}
+          </section>
+        )}
+
+        {tab === 'orders' && (
+          <section className="space-y-4">
+            <h2 className="text-xl font-extrabold text-slate-900">{t.ordersTitle}</h2>
+            {orders.length === 0 ? (
+              <div className="bg-white rounded-3xl border border-slate-200 p-10 text-center text-slate-500">
+                {t.noOrders}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                {/* Active Order Live Tracker */}
+                {trackedOrder && (
+                  <div className="lg:col-span-7 bg-white rounded-3xl border border-slate-200 p-5 shadow-sm space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="text-xs font-bold text-slate-400">
+                          {trackedOrder.id}
+                        </span>
+                        <h3 className="font-extrabold text-lg text-slate-900">
+                          {lang === 'ar'
+                            ? trackedOrder.storeNameAr
+                            : trackedOrder.storeNameEn}
+                        </h3>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="px-3 py-1 rounded-full bg-teal-50 text-teal-800 text-xs font-extrabold">
+                          {lang === 'ar'
+                            ? ORDER_STATUS_LABELS[trackedOrder.status].ar
+                            : ORDER_STATUS_LABELS[trackedOrder.status].en}
+                        </span>
+                        <button
+                          onClick={() => handleReorder(trackedOrder)}
+                          className="px-3 py-1 rounded-full bg-slate-100 hover:bg-slate-200 text-xs font-bold flex items-center gap-1"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          {t.reorder}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Visual Step Progress Bar */}
+                    {trackedOrder.status !== 'cancelled' && (
+                      <div className="grid grid-cols-6 gap-1 pt-1">
+                        {ORDER_STEPS.map((st, idx) => {
+                          const currentIdx = ORDER_STEPS.indexOf(trackedOrder.status);
+                          const done = currentIdx >= idx;
+                          return (
+                            <div key={st} className="space-y-1 text-center">
+                              <div
+                                className={`h-2 rounded-full transition ${
+                                  done ? 'bg-teal-600' : 'bg-slate-200'
+                                }`}
+                              />
+                              <div className="text-[10px] font-bold text-slate-500 truncate">
+                                {lang === 'ar'
+                                  ? ORDER_STATUS_LABELS[st].ar
+                                  : ORDER_STATUS_LABELS[st].en}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    <CartoMap
+                      center={{
+                        lat: trackedOrder.deliveryLat,
+                        lng: trackedOrder.deliveryLng,
+                      }}
+                      markers={trackingMarkers}
+                      polyline={trackingLine}
+                      heightClass="h-64"
+                    />
+
+                    {/* Assigned Rider + Live Chat */}
+                    {trackedOrder.driverName && (
+                      <div className="bg-slate-900 text-white rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-3">
+                          <div className="w-11 h-11 rounded-2xl bg-emerald-500 text-slate-950 flex items-center justify-center text-xl">
+                            {trackedOrder.driverVehicle
+                              ? VEHICLE_LABELS[trackedOrder.driverVehicle].emoji
+                              : '🛵'}
+                          </div>
+                          <div>
+                            <div className="text-[11px] text-slate-400">
+                              {t.assignedDriver}
+                            </div>
+                            <div className="font-extrabold text-sm">
+                              {trackedOrder.driverName} • {trackedOrder.driverRating}★
+                            </div>
+                            {trackedOrder.dispatchScore && (
+                              <div className="text-[11px] text-emerald-300">
+                                {lang === 'ar'
+                                  ? trackedOrder.dispatchScore.reasonAr
+                                  : trackedOrder.dispatchScore.reasonEn}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          {liveDriverDistKm != null && (
+                            <span className="px-2.5 py-1.5 rounded-xl bg-white/10 text-xs font-bold">
+                              📍 {liveDriverDistKm} {t.km}
+                            </span>
+                          )}
+                          <button
+                            onClick={() => setChatOrderId(trackedOrder.id)}
+                            className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-slate-950 text-xs font-extrabold flex items-center gap-1.5"
+                          >
+                            <MessageSquare className="w-4 h-4" />
+                            {t.chatWithDriver}
+                          </button>
+                          {trackedOrder.driverPhone && (
+                            <a
+                              href={`tel:${trackedOrder.driverPhone}`}
+                              className="p-2 rounded-xl bg-white/10 hover:bg-white/20"
+                              title={trackedOrder.driverPhone}
+                            >
+                              <Phone className="w-4 h-4" />
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Expandable Timeline */}
+                    {trackedOrder.timeline.length > 0 && (
+                      <div className="border-t border-slate-100 pt-3">
+                        <button
+                          onClick={() => setShowTimeline(!showTimeline)}
+                          className="text-xs font-extrabold text-slate-600 flex items-center gap-1.5"
+                        >
+                          <Clock className="w-3.5 h-3.5" />
+                          {lang === 'ar'
+                            ? `سجل مراحل الطلب (${trackedOrder.timeline.length})`
+                            : `Order Timeline (${trackedOrder.timeline.length})`}
+                        </button>
+                        {showTimeline && (
+                          <div className="mt-2.5 space-y-2 ps-2 border-s-2 border-teal-200">
+                            {trackedOrder.timeline.map((ev, i) => (
+                              <div key={i} className="text-xs ps-3">
+                                <span className="font-bold text-slate-900">
+                                  {lang === 'ar' ? ev.noteAr : ev.noteEn}
+                                </span>
+                                <span className="text-[11px] text-slate-400 ms-2">
+                                  {new Date(ev.timestamp).toLocaleTimeString()}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Post-Delivery 5-Star Rating */}
+                    {trackedOrder.status === 'delivered' &&
+                      !trackedOrder.ratingGiven && (
+                        <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 space-y-3">
+                          <h4 className="font-extrabold text-sm text-slate-900">
+                            {lang === 'ar'
+                              ? 'قيّم تجربتك مع المتجر والكابتن'
+                              : 'Rate Store & Delivery Rider'}
+                          </h4>
+                          <div className="grid grid-cols-2 gap-3 text-xs">
+                            <div>
+                              <div className="font-bold mb-1">
+                                {lang === 'ar' ? 'تقييم المتجر' : 'Store Rating'}
+                              </div>
+                              <div className="flex gap-1">
+                                {[1, 2, 3, 4, 5].map((n) => (
+                                  <button
+                                    key={n}
+                                    type="button"
+                                    onClick={() =>
+                                      setReviewDraft({ ...reviewDraft, storeRating: n })
+                                    }
+                                    className="p-1"
+                                  >
+                                    <Star
+                                      className={`w-5 h-5 ${
+                                        n <= reviewDraft.storeRating
+                                          ? 'fill-amber-400 text-amber-400'
+                                          : 'text-slate-300'
+                                      }`}
+                                    />
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                            <div>
+                              <div className="font-bold mb-1">
+                                {lang === 'ar' ? 'تقييم الدليفري' : 'Rider Rating'}
+                              </div>
+                              <div className="flex gap-1">
+                                {[1, 2, 3, 4, 5].map((n) => (
+                                  <button
+                                    key={n}
+                                    type="button"
+                                    onClick={() =>
+                                      setReviewDraft({ ...reviewDraft, driverRating: n })
+                                    }
+                                    className="p-1"
+                                  >
+                                    <Star
+                                      className={`w-5 h-5 ${
+                                        n <= reviewDraft.driverRating
+                                          ? 'fill-amber-400 text-amber-400'
+                                          : 'text-slate-300'
+                                      }`}
+                                    />
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          </div>
+                          <input
+                            type="text"
+                            value={reviewDraft.comment}
+                            onChange={(e) =>
+                              setReviewDraft({ ...reviewDraft, comment: e.target.value })
+                            }
+                            placeholder={
+                              lang === 'ar'
+                                ? 'تعليق قصير (اختياري)...'
+                                : 'Short comment (optional)...'
+                            }
+                            className="w-full px-3 py-2 rounded-xl border border-amber-200 bg-white text-xs"
+                          />
+                          <button
+                            onClick={() => handleSubmitReview(trackedOrder.id)}
+                            disabled={submittingReview}
+                            className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-extrabold"
+                          >
+                            {lang === 'ar' ? 'إرسال التقييم' : 'Submit Review'}
+                          </button>
+                        </div>
+                      )}
+
+                    {trackedOrder.ratingGiven && (
+                      <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3 text-xs font-bold text-emerald-800 flex items-center justify-between">
+                        <span>
+                          ✅ {lang === 'ar' ? 'تم تقييم الطلب:' : 'Reviewed:'} 🏪{' '}
+                          {trackedOrder.ratingGiven.storeRating}★ • 🛵{' '}
+                          {trackedOrder.ratingGiven.driverRating}★
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Orders History List */}
+                <div className="lg:col-span-5 space-y-2.5">
+                  {orders.map((order) => (
+                    <button
+                      key={order.id}
+                      onClick={() => setSelectedOrderId(order.id)}
+                      className={`w-full text-start bg-white rounded-2xl border p-4 transition flex items-center justify-between gap-3 ${
+                        trackedOrder?.id === order.id
+                          ? 'border-teal-500 ring-2 ring-teal-100 shadow-sm'
+                          : 'border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-bold text-slate-400">
+                          {order.id} • {order.items.length}{' '}
+                          {lang === 'ar' ? 'منتجات' : 'items'}
+                        </div>
+                        <div className="font-extrabold text-sm text-slate-900 truncate">
+                          {lang === 'ar' ? order.storeNameAr : order.storeNameEn}
+                        </div>
+                        <div className="text-xs text-slate-500">
+                          {order.total} {t.egp}
+                          {order.promoCode ? ` • 🏷️ ${order.promoCode}` : ''}
+                        </div>
+                      </div>
+                      <span className="px-2.5 py-1 rounded-xl bg-slate-100 text-xs font-bold text-slate-700 shrink-0">
+                        {lang === 'ar'
+                          ? ORDER_STATUS_LABELS[order.status].ar
+                          : ORDER_STATUS_LABELS[order.status].en}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </section>
+        )}
+
+        {tab === 'prefs' && prefs && (
+          <section className="max-w-3xl mx-auto space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-xl font-extrabold text-slate-900">{t.prefsTitle}</h2>
+              <button
+                onClick={handleLogout}
+                className="px-3.5 py-2 rounded-xl bg-rose-50 text-rose-600 text-xs font-extrabold flex items-center gap-1.5"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                {t.logout}
+              </button>
+            </div>
+
+            <div className="bg-gradient-to-br from-slate-900 to-teal-900 text-white rounded-3xl p-5 space-y-3 shadow-lg">
+              <div className="flex items-center justify-between">
+                <h3 className="font-extrabold text-sm flex items-center gap-1.5">
+                  <Sparkles className="w-4 h-4 text-amber-400" />
+                  {t.aiLearnedTitle}
+                </h3>
+                <span className="text-xs bg-white/15 px-3 py-1 rounded-full font-bold">
+                  {prefs.learnedAffinities?.signalCount ?? 0} {t.signalsRecorded}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {(prefs.learnedAffinities?.topTags ?? []).length === 0 ? (
+                  <span className="text-xs text-teal-100">
+                    {lang === 'ar'
+                      ? 'اطلب أو اسأل المساعد الذكي ليبدأ في تعلم تفضيلاتك تلقائياً'
+                      : 'Place an order or ask AI to build your taste profile'}
+                  </span>
+                ) : (
+                  prefs.learnedAffinities?.topTags.map((item) => (
+                    <span
+                      key={item.key}
+                      className="px-2.5 py-1 rounded-xl bg-white/15 text-xs font-bold"
+                    >
+                      #{item.key} ({item.weight})
+                    </span>
+                  ))
+                )}
+              </div>
+            </div>
+
+            <div className="bg-white rounded-3xl border border-slate-200 p-5 space-y-4 shadow-sm">
+              <div>
+                <div className="text-xs font-extrabold text-slate-700 mb-2">
+                  {t.favCategories}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {(Object.keys(STORE_CATEGORY_LABELS) as StoreCategory[]).map((cat) => {
+                    const active = prefs.favoriteCategories.includes(cat);
+                    const label = STORE_CATEGORY_LABELS[cat];
+                    return (
+                      <button
+                        key={cat}
+                        onClick={() =>
+                          setPrefs({
+                            ...prefs,
+                            favoriteCategories: active
+                              ? prefs.favoriteCategories.filter((c) => c !== cat)
+                              : [...prefs.favoriteCategories, cat],
+                          })
+                        }
+                        className={`px-3 py-1.5 rounded-xl text-xs font-bold border ${
+                          active
+                            ? 'bg-teal-600 text-white border-teal-600'
+                            : 'bg-slate-50 text-slate-700 border-slate-200'
+                        }`}
+                      >
+                        {label.emoji} {lang === 'ar' ? label.ar : label.en}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <div className="text-xs font-extrabold text-slate-700 mb-2">
+                  {t.favTags}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {PREFERENCE_TAGS.map((tag) => {
+                    const active = prefs.preferredTags.includes(tag.key);
+                    return (
+                      <button
+                        key={tag.key}
+                        onClick={() =>
+                          setPrefs({
+                            ...prefs,
+                            preferredTags: active
+                              ? prefs.preferredTags.filter((x) => x !== tag.key)
+                              : [...prefs.preferredTags, tag.key],
+                          })
+                        }
+                        className={`px-3 py-1.5 rounded-xl text-xs font-bold border ${
+                          active
+                            ? 'bg-amber-500 text-white border-amber-500'
+                            : 'bg-slate-50 text-slate-700 border-slate-200'
+                        }`}
+                      >
+                        {tag.emoji} {lang === 'ar' ? tag.ar : tag.en}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    {t.priceTier}
+                  </label>
+                  <select
+                    value={prefs.priceTier}
+                    onChange={(e) =>
+                      setPrefs({
+                        ...prefs,
+                        priceTier: e.target.value as UserPreferences['priceTier'],
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold bg-slate-50"
+                  >
+                    {(['budget', 'balanced', 'premium'] as const).map((tier) => (
+                      <option key={tier} value={tier}>
+                        {lang === 'ar'
+                          ? PRICE_TIER_LABELS[tier].ar
+                          : PRICE_TIER_LABELS[tier].en}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    {t.priority}
+                  </label>
+                  <select
+                    value={prefs.deliveryPriority}
+                    onChange={(e) =>
+                      setPrefs({
+                        ...prefs,
+                        deliveryPriority: e.target
+                          .value as UserPreferences['deliveryPriority'],
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold bg-slate-50"
+                  >
+                    {(['fastest', 'cheapest', 'balanced'] as const).map((p) => (
+                      <option key={p} value={p}>
+                        {lang === 'ar'
+                          ? PRIORITY_LABELS[p].ar
+                          : PRIORITY_LABELS[p].en}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  {t.dietaryNotes}
+                </label>
+                <textarea
+                  rows={2}
+                  value={prefs.dietaryNotes}
+                  onChange={(e) =>
+                    setPrefs({ ...prefs, dietaryNotes: e.target.value })
+                  }
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs"
+                />
+              </div>
+
+              <button
+                onClick={handleSavePrefs}
+                disabled={savingPrefs}
+                className="w-full py-3.5 rounded-2xl bg-teal-600 hover:bg-teal-700 text-white font-extrabold text-sm shadow"
+              >
+                {t.savePrefs}
+              </button>
+            </div>
+          </section>
+        )}
+      </main>
+
+      {/* Pro Store Menu Modal */}
+      {activeStore && (
+        <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white w-full max-w-2xl rounded-t-3xl sm:rounded-3xl max-h-[88vh] overflow-y-auto shadow-2xl">
+            <div className="relative h-48">
+              <SmartImage
+                src={activeStore.store.coverUrl}
+                alt={activeStore.store.nameEn}
+                emoji={activeStore.store.imageEmoji}
+                className="w-full h-full"
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-slate-950/85 via-slate-950/25 to-transparent" />
+              <button
+                onClick={() => setActiveStore(null)}
+                className="absolute top-4 end-4 p-2 rounded-full bg-white/90 text-slate-900 shadow"
+              >
+                <X className="w-4 h-4" />
+              </button>
+              <div className="absolute bottom-4 start-5 end-5 text-white">
+                <h3 className="font-extrabold text-xl">
+                  {activeStore.store.imageEmoji}{' '}
+                  {lang === 'ar'
+                    ? activeStore.store.nameAr
+                    : activeStore.store.nameEn}
+                </h3>
+                <p className="text-xs text-slate-200 mt-0.5">
+                  {lang === 'ar'
+                    ? activeStore.store.addressAr
+                    : activeStore.store.addressEn}{' '}
+                  • ⭐ {activeStore.store.rating} ({activeStore.store.reviewCount})
+                </p>
+              </div>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3" />
+                <input
+                  type="text"
+                  value={storeMenuSearch}
+                  onChange={(e) => setStoreMenuSearch(e.target.value)}
+                  placeholder={
+                    lang === 'ar' ? 'ابحث داخل القائمة...' : 'Search store menu...'
+                  }
+                  className="w-full ps-9 pe-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs focus:outline-none focus:ring-2 focus:ring-teal-500"
+                />
+              </div>
+
+              <div className="space-y-3">
+                {filteredStoreProducts.map((product) => {
+                  const qty = getProductQtyInCart(product.id);
+                  return (
+                    <div
+                      key={product.id}
+                      className="border border-slate-200 rounded-2xl p-3 flex items-center justify-between gap-3 hover:border-teal-300 transition"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <SmartImage
+                          src={product.imageUrl}
+                          alt={product.nameEn}
+                          emoji={product.imageEmoji}
+                          className="w-16 h-16 rounded-2xl shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-extrabold text-sm text-slate-900 truncate">
+                              {lang === 'ar' ? product.nameAr : product.nameEn}
+                            </span>
+                            {product.popular && (
+                              <span className="px-2 py-0.5 rounded-full bg-orange-100 text-orange-700 text-[10px] font-extrabold shrink-0">
+                                🔥 {lang === 'ar' ? 'مميز' : 'Popular'}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-slate-500 line-clamp-2 mt-0.5">
+                            {lang === 'ar'
+                              ? product.descriptionAr
+                              : product.descriptionEn}
+                          </p>
+                          <div className="text-xs font-extrabold text-teal-700 mt-1">
+                            {product.price} {t.egp}
+                          </div>
+                        </div>
+                      </div>
+
+                      {qty > 0 ? (
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            onClick={() => updateCartQty(product.id, -1)}
+                            className="w-8 h-8 rounded-xl bg-slate-100 flex items-center justify-center"
+                          >
+                            <Minus className="w-3.5 h-3.5" />
+                          </button>
+                          <span className="font-extrabold text-xs w-5 text-center">
+                            {qty}
+                          </span>
+                          <button
+                            onClick={() => addProductToCart(product, activeStore.store)}
+                            className="w-8 h-8 rounded-xl bg-teal-600 text-white flex items-center justify-center"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          onClick={() => addProductToCart(product, activeStore.store)}
+                          className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-extrabold shrink-0"
+                        >
+                          + {t.addToCart}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Precision Address & Map Picker Modal */}
+      {token && (
+        <AddressPickerModal
+          open={gpsModalOpen}
+          lang={lang}
+          token={token}
+          current={gps}
+          savedAddresses={savedAddresses}
+          onClose={() => setGpsModalOpen(false)}
+          onConfirm={(next) => {
+            setGps(next);
+            showToast(
+              lang === 'ar'
+                ? 'تم تحديث عنوان التوصيل وموقع الـ GPS'
+                : 'Delivery address & GPS updated'
+            );
+          }}
+          onAddressSaved={(saved) => {
+            setSavedAddresses((prev) => [saved, ...prev]);
+            showToast(lang === 'ar' ? 'تم حفظ العنوان' : 'Address saved');
+          }}
+          onRelocateDemo={handleRelocateDemo}
+        />
+      )}
+
+      {/* Live Order Chat Drawer */}
+      {token && user && (
+        <OrderChatDrawer
+          orderId={chatOrderId}
+          token={token}
+          lang={lang}
+          currentUserId={user.id}
+          driverName={
+            orders.find((o) => o.id === chatOrderId)?.driverName ?? null
+          }
+          liveMessages={liveOrderMessages}
+          onClose={() => setChatOrderId(null)}
+          onMessageSent={(msg) =>
+            setLiveOrderMessages((prev) =>
+              prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]
+            )
+          }
+        />
+      )}
+
+      {/* Mobile Bottom Navigation */}
+      <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur border-t border-slate-200 shadow-lg">
+        <div className="max-w-3xl mx-auto grid grid-cols-5 py-1.5">
+          {(
+            [
+              { id: 'home', label: t.tabHome, icon: Home },
+              { id: 'ai', label: t.tabAI, icon: Bot },
+              { id: 'cart', label: t.tabCart, icon: ShoppingBag, badge: cartCount },
+              { id: 'orders', label: t.tabOrders, icon: Package },
+              { id: 'prefs', label: t.tabPrefs, icon: Heart },
+            ] as const
+          ).map((item) => {
+            const Icon = item.icon;
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => setTab(item.id)}
+                className={`relative flex flex-col items-center justify-center py-1.5 text-[11px] font-bold transition ${
+                  active ? 'text-teal-700' : 'text-slate-400 hover:text-slate-700'
+                }`}
+              >
+                <Icon className="w-5 h-5 mb-0.5" />
+                <span>{item.label}</span>
+                {'badge' in item && item.badge ? (
+                  <span className="absolute top-0.5 end-1/4 bg-orange-500 text-white text-[10px] font-extrabold w-4 h-4 rounded-full flex items-center justify-center">
+                    {item.badge}
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+    </div>
+  );
+}

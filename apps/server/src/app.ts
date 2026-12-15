@@ -1,0 +1,149 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import cors from 'cors';
+import express from 'express';
+import { config } from './core/config.js';
+import { createDatabase } from './core/db/database.js';
+import { seedDatabase } from './core/db/seed.js';
+import { EventBus } from './core/events.js';
+import { createAdminRouter } from './modules/admin/admin.routes.js';
+import { createAIRouter } from './modules/ai/ai.routes.js';
+import { AIService } from './modules/ai/ai.service.js';
+import { createAuthRouter } from './modules/auth/auth.routes.js';
+import { createCatalogRouter } from './modules/catalog/catalog.routes.js';
+import { createGeoRouter } from './modules/geo/geo.routes.js';
+import { GeoService } from './modules/geo/geo.service.js';
+import { createOrdersRouter } from './modules/orders/orders.routes.js';
+import { OrdersService } from './modules/orders/orders.service.js';
+import { createPreferencesRouter } from './modules/preferences/preferences.routes.js';
+import { PreferencesService } from './modules/preferences/preferences.service.js';
+import { createPromosRouter } from './modules/promos/promos.routes.js';
+import { PromosService } from './modules/promos/promos.service.js';
+import { attachSocketServer } from './realtime/socket.js';
+
+export interface CreateAppOptions {
+  dbPath?: string;
+}
+
+const currentDir = path.dirname(fileURLToPath(import.meta.url));
+// Works identically whether running from src/ via tsx or dist/ via node
+const appsRootDir = path.resolve(currentDir, '../..');
+
+function mountSpaApp(
+  app: express.Express,
+  mountPath: string,
+  distDir: string
+): boolean {
+  const indexHtml = path.join(distDir, 'index.html');
+  if (!fs.existsSync(indexHtml)) {
+    return false;
+  }
+
+  if (mountPath !== '/') {
+    app.use(mountPath, express.static(distDir));
+    app.get(`${mountPath}/*`, (_req, res) => {
+      res.sendFile(indexHtml);
+    });
+  } else {
+    app.use('/', express.static(distDir));
+    app.get('*', (req, res, next) => {
+      if (
+        req.path.startsWith('/api') ||
+        req.path.startsWith('/socket.io') ||
+        req.path.startsWith('/delivery') ||
+        req.path.startsWith('/admin')
+      ) {
+        next();
+        return;
+      }
+      res.sendFile(indexHtml);
+    });
+  }
+
+  return true;
+}
+
+export function createApp(options?: CreateAppOptions) {
+  const db = createDatabase(options?.dbPath ?? config.dbPath);
+  seedDatabase(db);
+
+  const events = new EventBus();
+  const app = express();
+  const httpServer = http.createServer(app);
+  const io = attachSocketServer(httpServer, events);
+
+  app.use(cors({ origin: config.corsOrigin }));
+  app.use(express.json({ limit: '1mb' }));
+
+  const geoService = new GeoService(db, events);
+  const preferencesService = new PreferencesService(db, events);
+  const promosService = new PromosService(db);
+  const ordersService = new OrdersService(
+    db,
+    geoService,
+    preferencesService,
+    promosService,
+    events
+  );
+  const aiService = new AIService(db, preferencesService);
+
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      status: 'ok',
+      service: 'carto-server',
+      phase: 2,
+      ai: aiService.getStatus(),
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  app.use('/api/auth', createAuthRouter(db));
+  app.use('/api', createCatalogRouter(db));
+  app.use('/api', createPreferencesRouter(db, preferencesService));
+  app.use('/api', createPromosRouter(promosService));
+  app.use('/api', createGeoRouter(geoService));
+  app.use('/api', createOrdersRouter(ordersService));
+  app.use('/api', createAIRouter(aiService));
+  app.use('/api', createAdminRouter(db, aiService, io));
+
+  // Ensure unknown API endpoints always return JSON 404 rather than SPA HTML
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API route not found' });
+  });
+
+  // Unified production hosting: serve built PWAs under /delivery, /admin, and /
+  mountSpaApp(app, '/delivery', path.join(appsRootDir, 'delivery', 'dist'));
+  mountSpaApp(app, '/admin', path.join(appsRootDir, 'admin', 'dist'));
+  mountSpaApp(app, '/', path.join(appsRootDir, 'customer', 'dist'));
+
+  const close = async () => {
+    await new Promise<void>((resolve) => {
+      io.close(() => {
+        if (httpServer.listening) {
+          httpServer.close(() => resolve());
+        } else {
+          resolve();
+        }
+      });
+    });
+    db.close();
+  };
+
+  return {
+    app,
+    httpServer,
+    io,
+    db,
+    events,
+    services: {
+      geoService,
+      preferencesService,
+      promosService,
+      ordersService,
+      aiService,
+    },
+    close,
+  };
+}

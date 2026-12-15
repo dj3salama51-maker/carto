@@ -1,0 +1,25 @@
+{
+  "name": "carto-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Carto (Phase 1) - Scalable AI-Powered Online Ordering & GPS Delivery Platform",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:server": "npm.cmd --workspace=@carto/server run dev",
+    "dev:customer": "npm.cmd --workspace=@carto/customer run dev",
+    "dev:delivery": "npm.cmd --workspace=@carto/delivery run dev",
+    "dev:admin": "npm.cmd --workspace=@carto/admin run dev",
+    "dev": "concurrently -n server,customer,delivery,admin -c blue,green,yellow,magenta \"npm.cmd run dev:server\" \"npm.cmd run dev:customer\" \"npm.cmd run dev:delivery\" \"npm.cmd run dev:admin\"",
+    "build:shared": "node scripts/run-all.mjs build:shared",
+    "build": "node scripts/run-all.mjs build",
+    "start": "node apps/server/dist/index.js",
+    "test": "node scripts/run-all.mjs test"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "typescript": "^5.8.2"
+  }
+}

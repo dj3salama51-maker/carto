@@ -1,0 +1,445 @@
+import assert from 'node:assert/strict';
+import { after, before, describe, it } from 'node:test';
+import type { AddressInfo } from 'node:net';
+import { io as ioClient } from 'socket.io-client';
+import {
+  haversineDistanceKm,
+  scoreDriverCandidate,
+  type AIChatResponse,
+  type GeocodeResult,
+  type Order,
+  type OrderMessage,
+  type PromoCode,
+  type SavedAddress,
+  type SystemMetrics,
+} from '@carto/shared';
+import { createApp } from '../app.js';
+import { LocalSmartAIProvider } from '../modules/ai/local.provider.js';
+
+describe('Carto Core Geo & Scoring', () => {
+  it('computes realistic haversine distance and scores closer driver higher', () => {
+    const store = { lat: 30.0496, lng: 31.2398 };
+    const customer = { lat: 30.0444, lng: 31.2357 };
+
+    const dist = haversineDistanceKm(store, customer);
+    assert.ok(dist > 0.4 && dist < 1.2, `Expected ~0.7km, got ${dist}`);
+
+    const closeDriver = scoreDriverCandidate({
+      driverLoc: { lat: 30.0486, lng: 31.239 },
+      storeLoc: store,
+      customerLoc: customer,
+      rating: 4.9,
+      vehicleType: 'motorcycle',
+    });
+
+    const farDriver = scoreDriverCandidate({
+      driverLoc: { lat: 30.062, lng: 31.255 },
+      storeLoc: store,
+      customerLoc: customer,
+      rating: 4.9,
+      vehicleType: 'motorcycle',
+    });
+
+    assert.ok(
+      closeDriver.score < farDriver.score,
+      'Closer driver should have lower (better) score'
+    );
+
+    const bikeHeavy = scoreDriverCandidate({
+      driverLoc: store,
+      storeLoc: store,
+      customerLoc: customer,
+      rating: 4.8,
+      vehicleType: 'bicycle',
+      heavyOrder: true,
+    });
+    const carHeavy = scoreDriverCandidate({
+      driverLoc: store,
+      storeLoc: store,
+      customerLoc: customer,
+      rating: 4.8,
+      vehicleType: 'car',
+      heavyOrder: true,
+    });
+    assert.ok(carHeavy.score < bikeHeavy.score, 'Heavy order should favor car over bicycle');
+  });
+});
+
+describe('Carto Hybrid AI Local Provider', () => {
+  it('handles Arabic healthy food query and English pharmacy query', async () => {
+    const instance = createApp({ dbPath: ':memory:' });
+    try {
+      const prefs = instance.services.preferencesService.getUserPreferences('user-customer-1');
+      const stores = instance.db
+        .prepare('SELECT * FROM stores')
+        .all() as unknown as Array<Record<string, unknown>>;
+      const products = instance.db
+        .prepare('SELECT * FROM products')
+        .all() as unknown as Array<Record<string, unknown>>;
+
+      const mappedStores = stores.map((s) => ({
+        id: String(s.id),
+        nameAr: String(s.name_ar),
+        nameEn: String(s.name_en),
+        descriptionAr: String(s.description_ar),
+        descriptionEn: String(s.description_en),
+        category: s.category as 'restaurant' | 'supermarket' | 'pharmacy' | 'general',
+        lat: Number(s.lat),
+        lng: Number(s.lng),
+        addressAr: String(s.address_ar),
+        addressEn: String(s.address_en),
+        rating: Number(s.rating),
+        reviewCount: Number(s.review_count ?? 120),
+        prepMinutes: Number(s.prep_minutes),
+        deliveryFeeBase: Number(s.delivery_fee_base),
+        imageEmoji: String(s.image_emoji),
+        coverUrl: String(s.cover_url ?? ''),
+        tags: JSON.parse(String(s.tags_json)) as string[],
+        isOpen: true,
+        distanceKm: 0.8,
+        etaMinutes: 18,
+      }));
+
+      const mappedProducts = products.map((p) => ({
+        id: String(p.id),
+        storeId: String(p.store_id),
+        nameAr: String(p.name_ar),
+        nameEn: String(p.name_en),
+        descriptionAr: String(p.description_ar),
+        descriptionEn: String(p.description_en),
+        price: Number(p.price),
+        category: p.category as 'restaurant' | 'supermarket' | 'pharmacy' | 'general',
+        tags: JSON.parse(String(p.tags_json)) as string[],
+        imageEmoji: String(p.image_emoji),
+        imageUrl: String(p.image_url ?? ''),
+        rating: Number(p.rating),
+        isAvailable: true,
+        weightKg: Number(p.weight_kg),
+      }));
+
+      const provider = new LocalSmartAIProvider();
+      const arRes = await provider.assistOrder({
+        message: 'عاوز أكل صحي سريع',
+        lang: 'ar',
+        preferences: prefs,
+        stores: mappedStores,
+        products: mappedProducts,
+      });
+
+      assert.equal(arRes.provider, 'local');
+      assert.ok(arRes.suggestedProducts.length > 0);
+      assert.ok(arRes.detectedIntent.tags.includes('healthy'));
+      assert.ok(arRes.quickCartBundle && arRes.quickCartBundle.items.length > 0);
+
+      const enRes = await provider.assistOrder({
+        message: 'pharmacy medicine for headache',
+        lang: 'en',
+        preferences: prefs,
+        stores: mappedStores,
+        products: mappedProducts,
+      });
+
+      assert.ok(enRes.detectedIntent.categories.includes('pharmacy'));
+      assert.equal(enRes.suggestedProducts[0].product.category, 'pharmacy');
+    } finally {
+      await instance.close();
+    }
+  });
+});
+
+describe('Carto End-to-End Pro API Lifecycle', () => {
+  let appCtx: ReturnType<typeof createApp>;
+  let baseUrl: string;
+  let customerToken = '';
+  let driver1Token = '';
+  let driver2Token = '';
+  let adminToken = '';
+
+  before(async () => {
+    appCtx = createApp({ dbPath: ':memory:' });
+    await new Promise<void>((resolve) => {
+      appCtx.httpServer.listen(0, '127.0.0.1', () => resolve());
+    });
+    const addr = appCtx.httpServer.address() as AddressInfo;
+    baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    const login = async (email: string) => {
+      const res = await fetch(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password: 'carto123' }),
+      });
+      assert.equal(res.status, 200);
+      const json = (await res.json()) as { token: string };
+      return json.token;
+    };
+
+    customerToken = await login('customer@carto.app');
+    driver1Token = await login('driver1@carto.app');
+    driver2Token = await login('driver2@carto.app');
+    adminToken = await login('admin@carto.app');
+  });
+
+  after(async () => {
+    await appCtx.close();
+  });
+
+  it('supports geocoding, structured addresses, promos, favorites, nearest-driver cascade, live chat & reviews', async () => {
+    // 1. Address search & reverse geocoding
+    const searchRes = await fetch(
+      `${baseUrl}/api/geo/search?q=${encodeURIComponent('الزمالك')}&lang=ar`
+    );
+    assert.equal(searchRes.status, 200);
+    const searchJson = (await searchRes.json()) as { results: GeocodeResult[] };
+    assert.ok(searchJson.results.length > 0);
+
+    const revRes = await fetch(
+      `${baseUrl}/api/geo/reverse?lat=30.0444&lng=31.2357&lang=ar`
+    );
+    assert.equal(revRes.status, 200);
+    const revJson = (await revRes.json()) as { result: GeocodeResult };
+    assert.ok(revJson.result.shortName.length > 0);
+
+    // 2. Save structured address
+    const addrRes = await fetch(`${baseUrl}/api/addresses`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${customerToken}`,
+      },
+      body: JSON.stringify({
+        label: 'النادي',
+        addressText: 'الزمالك - شارع الجبلاية',
+        lat: 30.06,
+        lng: 31.22,
+        building: '19',
+        floor: '3',
+        apartment: '7',
+        landmark: 'أمام بوابة النادي',
+      }),
+    });
+    assert.equal(addrRes.status, 201);
+    const savedAddr = ((await addrRes.json()) as { address: SavedAddress }).address;
+    assert.equal(savedAddr.building, '19');
+
+    // 3. Toggle favorite
+    const favRes = await fetch(`${baseUrl}/api/favorites/toggle`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${customerToken}`,
+      },
+      body: JSON.stringify({ targetType: 'store', targetId: 'store-nile-grill' }),
+    });
+    assert.equal(favRes.status, 200);
+    assert.equal(((await favRes.json()) as { favorited: boolean }).favorited, true);
+
+    // 4. Update preferences & query AI
+    const prefRes = await fetch(`${baseUrl}/api/preferences`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${customerToken}`,
+      },
+      body: JSON.stringify({
+        favoriteCategories: ['restaurant', 'pharmacy'],
+        preferredTags: ['healthy', 'fast'],
+        deliveryPriority: 'fastest',
+      }),
+    });
+    assert.equal(prefRes.status, 200);
+
+    const chatRes = await fetch(`${baseUrl}/api/ai/chat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${customerToken}`,
+      },
+      body: JSON.stringify({
+        message: 'عاوز وجبة صحية وسريعة',
+        lat: 30.0444,
+        lng: 31.2357,
+        lang: 'ar',
+      }),
+    });
+    assert.equal(chatRes.status, 200);
+    const chatJson = (await chatRes.json()) as AIChatResponse;
+    assert.ok(chatJson.suggestedProducts.length > 0);
+
+    // 5. Validate promo code CARTO20
+    const promosRes = await fetch(`${baseUrl}/api/promos`);
+    assert.equal(promosRes.status, 200);
+    const promosList = ((await promosRes.json()) as { promos: PromoCode[] }).promos;
+    assert.ok(promosList.some((p) => p.code === 'CARTO20'));
+
+    const valRes = await fetch(`${baseUrl}/api/promos/validate`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${customerToken}`,
+      },
+      body: JSON.stringify({ code: 'CARTO20', subtotal: 370, deliveryFee: 18 }),
+    });
+    assert.equal(valRes.status, 200);
+    const valJson = (await valRes.json()) as { valid: boolean; discountAmount: number };
+    assert.equal(valJson.valid, true);
+    assert.equal(valJson.discountAmount, 60); // 20% of 370 capped at maxDiscount 60
+
+    // 6. Place order with promo + structured delivery details -> auto-assign Driver 1
+    const orderRes = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${customerToken}`,
+      },
+      body: JSON.stringify({
+        storeId: 'store-nile-grill',
+        items: [{ productId: 'prod-1', quantity: 2 }],
+        deliveryAddress: 'وسط البلد - طلعت حرب',
+        deliveryLat: 30.0444,
+        deliveryLng: 31.2357,
+        deliveryDetails: { building: '14', floor: '4', apartment: '12', landmark: 'الميدان' },
+        promoCode: 'CARTO20',
+        paymentMethod: 'cash',
+        aiAssisted: true,
+      }),
+    });
+    assert.equal(orderRes.status, 201);
+    const createdJson = (await orderRes.json()) as { order: Order };
+    assert.equal(createdJson.order.status, 'assigned');
+    assert.equal(createdJson.order.driverId, 'user-driver-1');
+    assert.equal(createdJson.order.promoCode, 'CARTO20');
+    assert.equal(createdJson.order.discountAmount, 60);
+    assert.ok(createdJson.order.timeline.length >= 2);
+
+    const orderId = createdJson.order.id;
+
+    // 7. Driver 1 declines -> cascades to Driver 2
+    const declineRes = await fetch(`${baseUrl}/api/orders/${orderId}/respond`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${driver1Token}`,
+      },
+      body: JSON.stringify({ accept: false }),
+    });
+    assert.equal(declineRes.status, 200);
+    const cascadedJson = (await declineRes.json()) as { order: Order };
+    assert.equal(cascadedJson.order.driverId, 'user-driver-2');
+
+    // 8. Driver 2 accepts, exchanges live chat message, updates GPS, and delivers
+    const acceptRes = await fetch(`${baseUrl}/api/orders/${orderId}/respond`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${driver2Token}`,
+      },
+      body: JSON.stringify({ accept: true }),
+    });
+    assert.equal(acceptRes.status, 200);
+
+    const msgSendRes = await fetch(`${baseUrl}/api/orders/${orderId}/messages`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${customerToken}`,
+      },
+      body: JSON.stringify({ text: 'أنا عند البوابة' }),
+    });
+    assert.equal(msgSendRes.status, 201);
+
+    const msgListRes = await fetch(`${baseUrl}/api/orders/${orderId}/messages`, {
+      headers: { Authorization: `Bearer ${driver2Token}` },
+    });
+    assert.equal(msgListRes.status, 200);
+    const msgs = ((await msgListRes.json()) as { messages: OrderMessage[] }).messages;
+    assert.equal(msgs.length, 1);
+
+    const gpsRes = await fetch(`${baseUrl}/api/drivers/me/location`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${driver2Token}`,
+      },
+      body: JSON.stringify({ lat: 30.046, lng: 31.237, speedKmh: 28 }),
+    });
+    assert.equal(gpsRes.status, 200);
+
+    for (const nextStatus of ['picked_up', 'on_the_way', 'delivered'] as const) {
+      const stRes = await fetch(`${baseUrl}/api/orders/${orderId}/status`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${driver2Token}`,
+        },
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      assert.equal(stRes.status, 200);
+    }
+
+    // 9. Customer submits post-delivery review
+    const reviewRes = await fetch(`${baseUrl}/api/orders/${orderId}/review`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${customerToken}`,
+      },
+      body: JSON.stringify({
+        storeRating: 5,
+        driverRating: 5,
+        comment: 'توصيل سريع واحترافي',
+      }),
+    });
+    assert.equal(reviewRes.status, 201);
+    const reviewedOrder = ((await reviewRes.json()) as { order: Order }).order;
+    assert.equal(reviewedOrder.ratingGiven?.storeRating, 5);
+
+    // 10. Verify Admin candidates & metrics
+    const candRes = await fetch(`${baseUrl}/api/orders/${orderId}/candidates`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(candRes.status, 200);
+
+    const metricsRes = await fetch(`${baseUrl}/api/admin/metrics`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(metricsRes.status, 200);
+    const metricsJson = (await metricsRes.json()) as { metrics: SystemMetrics };
+    assert.equal(metricsJson.metrics.totalOrders, 1);
+    assert.equal(metricsJson.metrics.deliveredOrders, 1);
+  });
+
+  it('rejects unauthenticated Socket.IO connections and accepts valid JWT tokens', async () => {
+    await new Promise<void>((resolve, reject) => {
+      const badSocket = ioClient(baseUrl, {
+        transports: ['websocket'],
+        reconnection: false,
+      });
+      badSocket.on('connect', () => {
+        badSocket.close();
+        reject(new Error('Unauthenticated socket should not connect'));
+      });
+      badSocket.on('connect_error', (err) => {
+        assert.match(err.message, /Authentication required/i);
+        badSocket.close();
+        resolve();
+      });
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      const goodSocket = ioClient(baseUrl, {
+        auth: { token: customerToken },
+        transports: ['websocket'],
+        reconnection: false,
+      });
+      goodSocket.on('connect', () => {
+        goodSocket.close();
+        resolve();
+      });
+      goodSocket.on('connect_error', (err) => {
+        goodSocket.close();
+        reject(err);
+      });
+    });
+  });
+});

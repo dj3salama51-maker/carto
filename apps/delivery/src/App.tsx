@@ -1,0 +1,1157 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { io, type Socket } from 'socket.io-client';
+import {
+  CheckCircle2,
+  Compass,
+  DollarSign,
+  History,
+  Languages,
+  LogOut,
+  MapPin,
+  MessageSquare,
+  Navigation,
+  PauseCircle,
+  Phone,
+  PlayCircle,
+  Power,
+  Radar,
+  Route,
+  Send,
+  Sparkles,
+  Star,
+  X,
+  XCircle,
+} from 'lucide-react';
+import {
+  haversineDistanceKm,
+  ORDER_STATUS_LABELS,
+  VEHICLE_LABELS,
+  type DriverProfile,
+  type LanguageCode,
+  type Order,
+  type OrderMessage,
+  type OrderStatus,
+  type UserProfile,
+  type VehicleType,
+} from '@carto/shared';
+import { apiRequest } from './api';
+import { CartoMap, type MapMarker } from './components/CartoMap';
+
+const SOCKET_URL = import.meta.env.VITE_API_URL ?? '';
+
+export default function App() {
+  const [lang, setLang] = useState<LanguageCode>('ar');
+  const [token, setToken] = useState<string | null>(() =>
+    localStorage.getItem('carto_driver_token')
+  );
+  const [driver, setDriver] = useState<DriverProfile | null>(null);
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [tab, setTab] = useState<'active' | 'history'>('active');
+
+  const [authForm, setAuthForm] = useState({ email: '', password: '' });
+  const [authError, setAuthError] = useState('');
+  const [authLoading, setAuthLoading] = useState(false);
+
+  const [toast, setToast] = useState<string | null>(null);
+  const [watchingGps, setWatchingGps] = useState(false);
+  const [autoDriving, setAutoDriving] = useState(false);
+  const [countdownSec, setCountdownSec] = useState<number>(30);
+
+  // In-Trip Chat
+  const [chatOpen, setChatOpen] = useState(false);
+  const [chatMessages, setChatMessages] = useState<OrderMessage[]>([]);
+  const [chatText, setChatText] = useState('');
+
+  const watchIdRef = useRef<number | null>(null);
+  const socketRef = useRef<Socket | null>(null);
+  const driverRef = useRef<DriverProfile | null>(null);
+
+  useEffect(() => {
+    driverRef.current = driver;
+  }, [driver]);
+
+  useEffect(() => {
+    document.documentElement.lang = lang;
+    document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
+  }, [lang]);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => {
+      setToast((curr) => (curr === msg ? null : curr));
+    }, 3200);
+  }, []);
+
+  const loadDriverWorkspace = useCallback(async () => {
+    if (!token) return;
+    try {
+      const [profileRes, ordersRes] = await Promise.all([
+        apiRequest<{ driver: DriverProfile }>('/api/drivers/me/profile', {}, token),
+        apiRequest<{ orders: Order[] }>('/api/orders', {}, token),
+      ]);
+      setDriver(profileRes.driver);
+      setOrders(ordersRes.orders);
+    } catch {
+      localStorage.removeItem('carto_driver_token');
+      setToken(null);
+      setDriver(null);
+    }
+  }, [token]);
+
+  useEffect(() => {
+    if (token) loadDriverWorkspace();
+  }, [token, loadDriverWorkspace]);
+
+  useEffect(() => {
+    if (!driver?.userId || !token) return;
+
+    const socket = io(SOCKET_URL || window.location.origin, {
+      auth: { token },
+      transports: ['websocket', 'polling'],
+    });
+    socketRef.current = socket;
+
+    socket.on('connect', () => {
+      socket.emit('join:driver', driver.userId);
+    });
+
+    const upsertOrder = (incoming: Order) => {
+      setOrders((prev) => {
+        const exists = prev.some((o) => o.id === incoming.id);
+        if (exists) return prev.map((o) => (o.id === incoming.id ? incoming : o));
+        return [incoming, ...prev];
+      });
+    };
+
+    socket.on('order:assigned', (order: Order) => {
+      upsertOrder(order);
+      setCountdownSec(30);
+      showToast(
+        lang === 'ar'
+          ? `🔔 طلب جديد قريب منك (${order.id})!`
+          : `🔔 New nearest-driver order (${order.id})!`
+      );
+    });
+
+    socket.on('order:updated', upsertOrder);
+    socket.on('order:unassigned', ({ orderId }: { orderId: string }) => {
+      setOrders((prev) => prev.filter((o) => o.id !== orderId));
+    });
+    socket.on('driver:status', (updated: DriverProfile) => {
+      setDriver(updated);
+    });
+    socket.on('order:message', (msg: OrderMessage) => {
+      setChatMessages((prev) =>
+        prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]
+      );
+      if (msg.senderId !== driver.userId) {
+        showToast(
+          lang === 'ar'
+            ? `💬 رسالة من العميل: ${msg.text.slice(0, 32)}`
+            : `💬 Customer: ${msg.text.slice(0, 32)}`
+        );
+      }
+    });
+
+    return () => {
+      socket.disconnect();
+      socketRef.current = null;
+    };
+  }, [driver?.userId, token, lang, showToast]);
+
+  const incomingOrder = useMemo(
+    () => orders.find((o) => o.status === 'assigned') ?? null,
+    [orders]
+  );
+
+  const activeOrder = useMemo(
+    () =>
+      orders.find((o) =>
+        ['accepted', 'preparing', 'picked_up', 'on_the_way'].includes(o.status)
+      ) ?? null,
+    [orders]
+  );
+
+  const historyOrders = useMemo(
+    () => orders.filter((o) => ['delivered', 'cancelled'].includes(o.status)),
+    [orders]
+  );
+
+  // Load messages when activeOrder changes or chat opens
+  useEffect(() => {
+    if (!activeOrder || !token) {
+      setChatMessages([]);
+      return;
+    }
+    apiRequest<{ messages: OrderMessage[] }>(
+      `/api/orders/${activeOrder.id}/messages`,
+      {},
+      token
+    )
+      .then((res) => setChatMessages(res.messages))
+      .catch(() => setChatMessages([]));
+  }, [activeOrder?.id, token]);
+
+  // Visual 30s countdown on incoming offer
+  useEffect(() => {
+    if (!incomingOrder) return;
+    setCountdownSec(30);
+    const id = setInterval(() => {
+      setCountdownSec((s) => (s > 0 ? s - 1 : 0));
+    }, 1000);
+    return () => clearInterval(id);
+  }, [incomingOrder?.id]);
+
+  const updateGpsOnServer = useCallback(
+    async (lat: number, lng: number, speedKmh = 28) => {
+      if (!token) return;
+      try {
+        const res = await apiRequest<{ driver: DriverProfile }>(
+          '/api/drivers/me/location',
+          {
+            method: 'PUT',
+            body: JSON.stringify({ lat, lng, speedKmh }),
+          },
+          token
+        );
+        setDriver(res.driver);
+      } catch (err) {
+        showToast((err as Error).message);
+      }
+    },
+    [token, showToast]
+  );
+
+  // Smooth Auto-Drive Simulator loop when enabled during active delivery
+  useEffect(() => {
+    if (!autoDriving || !activeOrder) {
+      return;
+    }
+
+    const interval = setInterval(() => {
+      const currentDriver = driverRef.current;
+      if (!currentDriver) return;
+
+      const goingToStore =
+        activeOrder.status === 'accepted' || activeOrder.status === 'preparing';
+      const targetLat = goingToStore
+        ? activeOrder.storeLat ?? currentDriver.lat
+        : activeOrder.deliveryLat;
+      const targetLng = goingToStore
+        ? activeOrder.storeLng ?? currentDriver.lng
+        : activeOrder.deliveryLng;
+
+      const dist = haversineDistanceKm(
+        { lat: currentDriver.lat, lng: currentDriver.lng },
+        { lat: targetLat, lng: targetLng }
+      );
+
+      if (dist <= 0.08) {
+        setAutoDriving(false);
+        showToast(
+          lang === 'ar'
+            ? '📍 وصلت إلى الوجهة المستهدفة!'
+            : '📍 Arrived at target destination!'
+        );
+        return;
+      }
+
+      const nextLat = Number(
+        (currentDriver.lat + (targetLat - currentDriver.lat) * 0.28).toFixed(6)
+      );
+      const nextLng = Number(
+        (currentDriver.lng + (targetLng - currentDriver.lng) * 0.28).toFixed(6)
+      );
+      updateGpsOnServer(nextLat, nextLng, 36);
+    }, 1500);
+
+    return () => clearInterval(interval);
+  }, [autoDriving, activeOrder, lang, showToast, updateGpsOnServer]);
+
+  const loginWithCredentials = async (email: string, password: string) => {
+    setAuthError('');
+    setAuthLoading(true);
+    try {
+      const res = await apiRequest<{ token: string; user: UserProfile }>(
+        '/api/auth/login',
+        { method: 'POST', body: JSON.stringify({ email, password }) }
+      );
+      if (res.user.role !== 'driver') {
+        throw new Error(
+          lang === 'ar' ? 'هذا الحساب ليس لحساب دليفري' : 'Not a driver account'
+        );
+      }
+      localStorage.setItem('carto_driver_token', res.token);
+      setToken(res.token);
+    } catch (err) {
+      setAuthError((err as Error).message);
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleLogout = () => {
+    setAutoDriving(false);
+    if (watchIdRef.current != null) {
+      navigator.geolocation.clearWatch(watchIdRef.current);
+      watchIdRef.current = null;
+    }
+    localStorage.removeItem('carto_driver_token');
+    setToken(null);
+    setDriver(null);
+    setOrders([]);
+  };
+
+  const toggleDutyOnline = async () => {
+    if (!token || !driver) return;
+    try {
+      const res = await apiRequest<{ driver: DriverProfile }>(
+        '/api/drivers/me/status',
+        {
+          method: 'PUT',
+          body: JSON.stringify({ isOnline: !driver.isOnline }),
+        },
+        token
+      );
+      setDriver(res.driver);
+    } catch (err) {
+      showToast((err as Error).message);
+    }
+  };
+
+  const changeVehicle = async (vehicleType: VehicleType) => {
+    if (!token) return;
+    try {
+      const res = await apiRequest<{ driver: DriverProfile }>(
+        '/api/drivers/me/status',
+        {
+          method: 'PUT',
+          body: JSON.stringify({ vehicleType }),
+        },
+        token
+      );
+      setDriver(res.driver);
+    } catch (err) {
+      showToast((err as Error).message);
+    }
+  };
+
+  const toggleRealGpsWatch = () => {
+    if (!navigator.geolocation) {
+      showToast(lang === 'ar' ? 'المتصفح لا يدعم GPS' : 'Geolocation unsupported');
+      return;
+    }
+    if (watchingGps && watchIdRef.current != null) {
+      navigator.geolocation.clearWatch(watchIdRef.current);
+      watchIdRef.current = null;
+      setWatchingGps(false);
+      return;
+    }
+    const id = navigator.geolocation.watchPosition(
+      (pos) => {
+        updateGpsOnServer(
+          Number(pos.coords.latitude.toFixed(6)),
+          Number(pos.coords.longitude.toFixed(6)),
+          Math.round((pos.coords.speed ?? 6) * 3.6)
+        );
+      },
+      () => {
+        showToast(lang === 'ar' ? 'تعذر قراءة GPS الحقيقي' : 'GPS read failed');
+        setWatchingGps(false);
+      },
+      { enableHighAccuracy: true, maximumAge: 5000 }
+    );
+    watchIdRef.current = id;
+    setWatchingGps(true);
+    showToast(lang === 'ar' ? 'تم تفعيل تتبع GPS الحي' : 'Live GPS watch enabled');
+  };
+
+  const handleRespond = async (orderId: string, accept: boolean) => {
+    if (!token) return;
+    try {
+      const res = await apiRequest<{ order: Order }>(
+        `/api/orders/${orderId}/respond`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ accept }),
+        },
+        token
+      );
+      if (accept) {
+        setOrders((prev) => prev.map((o) => (o.id === orderId ? res.order : o)));
+        showToast(lang === 'ar' ? 'تم قبول الطلب! توجه للمتجر' : 'Order accepted!');
+      } else {
+        setOrders((prev) => prev.filter((o) => o.id !== orderId));
+        showToast(
+          lang === 'ar'
+            ? 'تم رفض الطلب وتحويله تلقائياً لأقرب دليفري آخر'
+            : 'Declined & auto-cascaded to next nearest driver'
+        );
+      }
+      loadDriverWorkspace();
+    } catch (err) {
+      showToast((err as Error).message);
+    }
+  };
+
+  const handleAdvanceStatus = async (orderId: string, nextStatus: OrderStatus) => {
+    if (!token) return;
+    try {
+      const res = await apiRequest<{ order: Order }>(
+        `/api/orders/${orderId}/status`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ status: nextStatus }),
+        },
+        token
+      );
+      setOrders((prev) => prev.map((o) => (o.id === orderId ? res.order : o)));
+      if (nextStatus === 'delivered') {
+        setAutoDriving(false);
+        loadDriverWorkspace();
+        showToast(
+          lang === 'ar'
+            ? '🎉 تم التسليم وإضافة الأرباح لحسابك!'
+            : '🎉 Delivered! Earnings added.'
+        );
+      }
+    } catch (err) {
+      showToast((err as Error).message);
+    }
+  };
+
+  const handleSendChat = async (quickText?: string) => {
+    const content = (quickText ?? chatText).trim();
+    if (!content || !activeOrder || !token) return;
+    try {
+      const res = await apiRequest<{ message: OrderMessage }>(
+        `/api/orders/${activeOrder.id}/messages`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ text: content }),
+        },
+        token
+      );
+      setChatMessages((prev) =>
+        prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message]
+      );
+      if (!quickText) setChatText('');
+    } catch (err) {
+      showToast((err as Error).message);
+    }
+  };
+
+  if (!token || !driver) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-4">
+        <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-6 sm:p-8 space-y-6 shadow-2xl">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <div className="w-12 h-12 rounded-2xl bg-emerald-500 text-slate-950 flex items-center justify-center text-2xl font-bold shadow-lg">
+                🛵
+              </div>
+              <div>
+                <h1 className="text-xl font-extrabold">Carto Captain</h1>
+                <p className="text-xs text-slate-400">
+                  {lang === 'ar'
+                    ? 'منصة الدليفري الاحترافية بالـ GPS الحي'
+                    : 'Pro Live GPS Rider Cockpit'}
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={() => setLang(lang === 'ar' ? 'en' : 'ar')}
+              className="px-3 py-1.5 rounded-xl bg-slate-800 text-xs font-bold flex items-center gap-1"
+            >
+              <Languages className="w-4 h-4" />
+              {lang === 'ar' ? 'EN' : 'عربي'}
+            </button>
+          </div>
+
+          {authError && (
+            <div className="p-3 rounded-xl bg-rose-950 border border-rose-800 text-rose-200 text-xs">
+              {authError}
+            </div>
+          )}
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              loginWithCredentials(authForm.email, authForm.password);
+            }}
+            className="space-y-3"
+          >
+            <input
+              type="email"
+              required
+              placeholder={lang === 'ar' ? 'البريد الإلكتروني' : 'Driver Email'}
+              value={authForm.email}
+              onChange={(e) => setAuthForm({ ...authForm, email: e.target.value })}
+              className="w-full px-4 py-3 rounded-xl bg-slate-800 border border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
+            <input
+              type="password"
+              required
+              placeholder={lang === 'ar' ? 'كلمة المرور' : 'Password'}
+              value={authForm.password}
+              onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })}
+              className="w-full px-4 py-3 rounded-xl bg-slate-800 border border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
+            <button
+              type="submit"
+              disabled={authLoading}
+              className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-extrabold text-sm"
+            >
+              {lang === 'ar' ? 'دخول الكابتن' : 'Rider Sign In'}
+            </button>
+          </form>
+
+          <div className="space-y-2 pt-2 border-t border-slate-800">
+            <div className="text-xs font-bold text-slate-400 flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+              {lang === 'ar'
+                ? 'دخول سريع لحسابات الدليفري التجريبية:'
+                : 'Quick Demo Rider Login:'}
+            </div>
+            <div className="grid grid-cols-1 gap-2">
+              {[
+                {
+                  email: 'driver1@carto.app',
+                  label: '🛵 كريم السريع (موتوسيكل - وسط البلد)',
+                },
+                {
+                  email: 'driver2@carto.app',
+                  label: '🚗 محمود طارق (سيارة - الزمالك)',
+                },
+                {
+                  email: 'driver3@carto.app',
+                  label: '🚲 يوسف علي (دراجة - جاردن سيتي)',
+                },
+              ].map((d) => (
+                <button
+                  key={d.email}
+                  onClick={() => loginWithCredentials(d.email, 'carto123')}
+                  disabled={authLoading}
+                  className="w-full py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-start text-xs font-bold border border-slate-700 transition"
+                >
+                  {d.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const currentFocusOrder = activeOrder ?? incomingOrder;
+  const mapMarkers: MapMarker[] = [
+    {
+      id: 'me',
+      lat: driver.lat,
+      lng: driver.lng,
+      label: `${driver.name} (GPS)`,
+      emoji: VEHICLE_LABELS[driver.vehicleType].emoji,
+      color: '#10B981',
+      pulse: driver.isOnline,
+    },
+  ];
+  const routePoints: Array<[number, number]> = [[driver.lat, driver.lng]];
+
+  let distToTargetKm: number | null = null;
+  let targetLabel = '';
+  if (currentFocusOrder) {
+    if (currentFocusOrder.storeLat != null && currentFocusOrder.storeLng != null) {
+      mapMarkers.push({
+        id: 'store',
+        lat: currentFocusOrder.storeLat,
+        lng: currentFocusOrder.storeLng,
+        label:
+          lang === 'ar'
+            ? currentFocusOrder.storeNameAr ?? 'المتجر'
+            : currentFocusOrder.storeNameEn ?? 'Store',
+        emoji: '🏪',
+        color: '#2563EB',
+      });
+      routePoints.push([currentFocusOrder.storeLat, currentFocusOrder.storeLng]);
+    }
+    mapMarkers.push({
+      id: 'customer',
+      lat: currentFocusOrder.deliveryLat,
+      lng: currentFocusOrder.deliveryLng,
+      label: currentFocusOrder.customerName ?? 'Customer',
+      emoji: '📍',
+      color: '#F59E0B',
+    });
+    routePoints.push([
+      currentFocusOrder.deliveryLat,
+      currentFocusOrder.deliveryLng,
+    ]);
+
+    const goingToStore = ['assigned', 'accepted', 'preparing'].includes(
+      currentFocusOrder.status
+    );
+    const tLat = goingToStore
+      ? currentFocusOrder.storeLat ?? currentFocusOrder.deliveryLat
+      : currentFocusOrder.deliveryLat;
+    const tLng = goingToStore
+      ? currentFocusOrder.storeLng ?? currentFocusOrder.deliveryLng
+      : currentFocusOrder.deliveryLng;
+    distToTargetKm = haversineDistanceKm(
+      { lat: driver.lat, lng: driver.lng },
+      { lat: tLat, lng: tLng }
+    );
+    targetLabel = goingToStore
+      ? lang === 'ar'
+        ? 'للمتجر'
+        : 'to store'
+      : lang === 'ar'
+      ? 'للعميل'
+      : 'to customer';
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-100 pb-10">
+      {toast && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 bg-slate-900 text-white px-4 py-2.5 rounded-2xl shadow-2xl text-xs sm:text-sm font-bold flex items-center gap-2 border border-slate-700">
+          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          <span>{toast}</span>
+        </div>
+      )}
+
+      {/* Cockpit Header */}
+      <header className="bg-slate-950 text-white px-4 py-4 shadow-xl border-b border-slate-800">
+        <div className="max-w-4xl mx-auto space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-emerald-500 text-slate-950 flex items-center justify-center text-2xl shadow-lg">
+                {VEHICLE_LABELS[driver.vehicleType].emoji}
+              </div>
+              <div>
+                <h1 className="font-extrabold text-base">{driver.name}</h1>
+                <div className="text-xs text-slate-400 flex items-center gap-2">
+                  <span>{driver.plateNumber}</span>
+                  <span>•</span>
+                  <span className="text-amber-400 flex items-center gap-0.5">
+                    <Star className="w-3 h-3 fill-amber-400" />
+                    {driver.rating}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                onClick={toggleDutyOnline}
+                className={`px-3.5 py-2 rounded-xl text-xs font-extrabold flex items-center gap-1.5 transition shadow ${
+                  driver.isOnline
+                    ? 'bg-emerald-500 text-slate-950'
+                    : 'bg-slate-800 text-slate-300'
+                }`}
+              >
+                <Power className="w-4 h-4" />
+                {driver.isOnline
+                  ? lang === 'ar'
+                    ? 'متاح الآن'
+                    : 'Online'
+                  : lang === 'ar'
+                  ? 'غير متصل'
+                  : 'Offline'}
+              </button>
+              <button
+                onClick={() => setLang(lang === 'ar' ? 'en' : 'ar')}
+                className="p-2 rounded-xl bg-slate-800 text-xs font-bold"
+              >
+                {lang === 'ar' ? 'EN' : 'AR'}
+              </button>
+              <button
+                onClick={handleLogout}
+                className="p-2 rounded-xl bg-rose-950 text-rose-300"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2 text-center">
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-2.5">
+              <div className="text-[11px] text-slate-400">
+                {lang === 'ar' ? 'الرحلات' : 'Trips'}
+              </div>
+              <div className="font-extrabold text-sm">{driver.completedTrips}</div>
+            </div>
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-2.5">
+              <div className="text-[11px] text-slate-400">
+                {lang === 'ar' ? 'الأرباح' : 'Earnings'}
+              </div>
+              <div className="font-extrabold text-sm text-emerald-400">
+                {driver.totalEarnings} {lang === 'ar' ? 'ج.م' : 'EGP'}
+              </div>
+            </div>
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-2.5">
+              <div className="text-[11px] text-slate-400">
+                {lang === 'ar' ? 'المركبة' : 'Vehicle'}
+              </div>
+              <select
+                value={driver.vehicleType}
+                onChange={(e) => changeVehicle(e.target.value as VehicleType)}
+                className="bg-transparent font-extrabold text-xs text-center focus:outline-none text-amber-300"
+              >
+                {(['motorcycle', 'car', 'bicycle'] as const).map((v) => (
+                  <option key={v} value={v} className="bg-slate-900">
+                    {lang === 'ar' ? VEHICLE_LABELS[v].ar : VEHICLE_LABELS[v].en}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-4xl mx-auto px-4 py-4 space-y-4">
+        <div className="grid grid-cols-2 gap-2 bg-white p-1.5 rounded-2xl border border-slate-200 shadow-sm">
+          <button
+            onClick={() => setTab('active')}
+            className={`py-2.5 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 ${
+              tab === 'active' ? 'bg-slate-900 text-white' : 'text-slate-500'
+            }`}
+          >
+            <Radar className="w-4 h-4" />
+            {lang === 'ar' ? 'الرادار والرحلة الحالية' : 'Radar & Active Trip'}
+          </button>
+          <button
+            onClick={() => setTab('history')}
+            className={`py-2.5 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 ${
+              tab === 'history' ? 'bg-slate-900 text-white' : 'text-slate-500'
+            }`}
+          >
+            <History className="w-4 h-4" />
+            {lang === 'ar'
+              ? `السجل (${historyOrders.length})`
+              : `History (${historyOrders.length})`}
+          </button>
+        </div>
+
+        {tab === 'active' && (
+          <>
+            {/* Incoming Nearest-Driver Offer with Countdown */}
+            {incomingOrder && (
+              <div className="bg-amber-50 border-2 border-amber-400 rounded-3xl p-5 shadow-xl space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="px-3 py-1 rounded-full bg-amber-500 text-slate-950 text-xs font-extrabold animate-pulse">
+                    {lang === 'ar'
+                      ? `🔔 طلب جديد — أنت الأقرب (${countdownSec}ث)`
+                      : `🔔 Nearest Match (${countdownSec}s)`}
+                  </span>
+                  <span className="font-extrabold text-base text-emerald-700 flex items-center gap-1">
+                    <DollarSign className="w-4 h-4" />+{incomingOrder.deliveryFee}{' '}
+                    {lang === 'ar' ? 'ج.م' : 'EGP'}
+                  </span>
+                </div>
+
+                {/* Progress Bar */}
+                <div className="w-full h-1.5 bg-amber-200 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-amber-600 transition-all duration-1000"
+                    style={{ width: `${(countdownSec / 30) * 100}%` }}
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <h3 className="font-extrabold text-base text-slate-900">
+                    {lang === 'ar'
+                      ? incomingOrder.storeNameAr
+                      : incomingOrder.storeNameEn}{' '}
+                    → {incomingOrder.customerName}
+                  </h3>
+                  <p className="text-xs text-slate-700">
+                    📍 {incomingOrder.deliveryAddress}
+                    {incomingOrder.deliveryDetails?.building
+                      ? ` • ${lang === 'ar' ? 'عمارة' : 'Bldg'} ${
+                          incomingOrder.deliveryDetails.building
+                        }`
+                      : ''}
+                    {incomingOrder.deliveryDetails?.floor
+                      ? ` • ${lang === 'ar' ? 'دور' : 'Fl'} ${
+                          incomingOrder.deliveryDetails.floor
+                        }`
+                      : ''}
+                  </p>
+                  {incomingOrder.dispatchScore && (
+                    <p className="text-xs font-bold text-amber-800">
+                      ⚡{' '}
+                      {lang === 'ar'
+                        ? incomingOrder.dispatchScore.reasonAr
+                        : incomingOrder.dispatchScore.reasonEn}
+                    </p>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    onClick={() => handleRespond(incomingOrder.id, true)}
+                    className="py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm flex items-center justify-center gap-1.5 shadow"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    {lang === 'ar' ? 'قبول الطلب' : 'Accept Trip'}
+                  </button>
+                  <button
+                    onClick={() => handleRespond(incomingOrder.id, false)}
+                    className="py-3.5 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-sm flex items-center justify-center gap-1.5 shadow"
+                  >
+                    <XCircle className="w-4 h-4" />
+                    {lang === 'ar' ? 'رفض (تحويل للأقرب)' : 'Decline & Cascade'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Active Delivery Control Card */}
+            {activeOrder && (
+              <div className="bg-white rounded-3xl border border-slate-200 p-5 shadow-md space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="text-xs font-bold text-slate-400">
+                      {activeOrder.id}
+                    </span>
+                    <h3 className="font-extrabold text-lg text-slate-900">
+                      {lang === 'ar'
+                        ? activeOrder.storeNameAr
+                        : activeOrder.storeNameEn}
+                    </h3>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="px-3 py-1 rounded-full bg-emerald-100 text-emerald-800 text-xs font-extrabold">
+                      {lang === 'ar'
+                        ? ORDER_STATUS_LABELS[activeOrder.status].ar
+                        : ORDER_STATUS_LABELS[activeOrder.status].en}
+                    </span>
+                    <button
+                      onClick={() => setChatOpen(true)}
+                      className="px-3 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold flex items-center gap-1.5"
+                    >
+                      <MessageSquare className="w-3.5 h-3.5 text-emerald-400" />
+                      {lang === 'ar' ? 'محادثة العميل' : 'Chat'} (
+                      {chatMessages.length})
+                    </button>
+                    {activeOrder.customerPhone && (
+                      <a
+                        href={`tel:${activeOrder.customerPhone}`}
+                        className="p-2 rounded-xl bg-slate-100 text-slate-700"
+                      >
+                        <Phone className="w-4 h-4" />
+                      </a>
+                    )}
+                  </div>
+                </div>
+
+                {/* Structured Address Details */}
+                <div className="text-xs text-slate-700 space-y-1.5 bg-slate-50 p-3.5 rounded-2xl border border-slate-200">
+                  <div>
+                    🏪{' '}
+                    <strong>
+                      {lang === 'ar'
+                        ? activeOrder.storeAddressAr
+                        : activeOrder.storeAddressEn}
+                    </strong>
+                  </div>
+                  <div>
+                    📍 <strong>{activeOrder.deliveryAddress}</strong> (
+                    {activeOrder.customerName})
+                  </div>
+                  {activeOrder.deliveryDetails && (
+                    <div className="text-teal-800 font-bold">
+                      🏢{' '}
+                      {[
+                        activeOrder.deliveryDetails.building
+                          ? `${lang === 'ar' ? 'عمارة' : 'Bldg'} ${
+                              activeOrder.deliveryDetails.building
+                            }`
+                          : '',
+                        activeOrder.deliveryDetails.floor
+                          ? `${lang === 'ar' ? 'دور' : 'Floor'} ${
+                              activeOrder.deliveryDetails.floor
+                            }`
+                          : '',
+                        activeOrder.deliveryDetails.apartment
+                          ? `${lang === 'ar' ? 'شقة' : 'Apt'} ${
+                              activeOrder.deliveryDetails.apartment
+                            }`
+                          : '',
+                        activeOrder.deliveryDetails.landmark || '',
+                      ]
+                        .filter(Boolean)
+                        .join(' • ')}
+                    </div>
+                  )}
+                  {activeOrder.notes && (
+                    <div className="text-amber-800">📝 {activeOrder.notes}</div>
+                  )}
+                  <div className="font-extrabold text-slate-900 pt-1">
+                    💰 {lang === 'ar' ? 'المطلوب تحصيله' : 'Collect'}:{' '}
+                    {activeOrder.total} {lang === 'ar' ? 'ج.م' : 'EGP'} (
+                    {activeOrder.paymentMethod})
+                  </div>
+                </div>
+
+                {/* Auto-Drive + Status Action Buttons */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    onClick={() => setAutoDriving(!autoDriving)}
+                    className={`py-3 rounded-2xl text-xs font-extrabold flex items-center justify-center gap-2 transition shadow ${
+                      autoDriving
+                        ? 'bg-orange-500 text-white'
+                        : 'bg-slate-900 text-white hover:bg-slate-800'
+                    }`}
+                  >
+                    {autoDriving ? (
+                      <>
+                        <PauseCircle className="w-4 h-4" />
+                        {lang === 'ar'
+                          ? 'إيقاف القيادة التلقائية (GPS)'
+                          : 'Pause Auto-Drive GPS'}
+                      </>
+                    ) : (
+                      <>
+                        <PlayCircle className="w-4 h-4 text-emerald-400" />
+                        {lang === 'ar'
+                          ? 'تشغيل القيادة التلقائية الحية بالـ GPS'
+                          : 'Start Smooth Auto-Drive GPS'}
+                      </>
+                    )}
+                  </button>
+
+                  {activeOrder.status === 'accepted' && (
+                    <button
+                      onClick={() => handleAdvanceStatus(activeOrder.id, 'preparing')}
+                      className="py-3 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold"
+                    >
+                      {lang === 'ar'
+                        ? 'وصلت المتجر (جاري التجهيز)'
+                        : 'At Store (Preparing)'}
+                    </button>
+                  )}
+                  {(activeOrder.status === 'accepted' ||
+                    activeOrder.status === 'preparing') && (
+                    <button
+                      onClick={() => handleAdvanceStatus(activeOrder.id, 'picked_up')}
+                      className="py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold"
+                    >
+                      {lang === 'ar' ? 'تم استلام الطلب' : 'Mark Picked Up'}
+                    </button>
+                  )}
+                  {activeOrder.status === 'picked_up' && (
+                    <button
+                      onClick={() => handleAdvanceStatus(activeOrder.id, 'on_the_way')}
+                      className="py-3 rounded-2xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold"
+                    >
+                      {lang === 'ar' ? 'في الطريق للعميل' : 'On The Way'}
+                    </button>
+                  )}
+                  {(activeOrder.status === 'picked_up' ||
+                    activeOrder.status === 'on_the_way') && (
+                    <button
+                      onClick={() => handleAdvanceStatus(activeOrder.id, 'delivered')}
+                      className="py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-md"
+                    >
+                      {lang === 'ar' ? '✅ تم التسليم للعميل' : '✅ Mark Delivered'}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Live GPS Map */}
+            <div className="bg-white rounded-3xl border border-slate-200 p-4 shadow-sm space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-extrabold text-sm text-slate-900 flex items-center gap-1.5">
+                    <Route className="w-4 h-4 text-emerald-600" />
+                    {lang === 'ar'
+                      ? 'خريطة المسار الحي (انقر على الخريطة لتعديل موقعك)'
+                      : 'Live Route Map (click anywhere to move your GPS)'}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    {driver.lat.toFixed(5)}, {driver.lng.toFixed(5)}
+                    {distToTargetKm != null
+                      ? ` • ${distToTargetKm} ${lang === 'ar' ? 'كم' : 'km'} ${targetLabel}`
+                      : ''}
+                  </p>
+                </div>
+
+                <button
+                  onClick={toggleRealGpsWatch}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 ${
+                    watchingGps
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
+                  }`}
+                >
+                  <Compass className="w-3.5 h-3.5" />
+                  {watchingGps
+                    ? lang === 'ar'
+                      ? 'GPS الحقيقي يعمل'
+                      : 'Real GPS Active'
+                    : lang === 'ar'
+                    ? 'تشغيل GPS الحقيقي'
+                    : 'Use Real GPS'}
+                </button>
+              </div>
+
+              <CartoMap
+                center={{ lat: driver.lat, lng: driver.lng }}
+                markers={mapMarkers}
+                polyline={routePoints}
+                onSelectPoint={(lat, lng) =>
+                  updateGpsOnServer(Number(lat.toFixed(6)), Number(lng.toFixed(6)), 25)
+                }
+                heightClass="h-80"
+              />
+
+              {!incomingOrder && !activeOrder && (
+                <div className="text-center py-2 text-xs text-slate-500 flex items-center justify-center gap-1.5">
+                  <MapPin className="w-4 h-4 text-emerald-600" />
+                  {lang === 'ar'
+                    ? 'في انتظار أقرب طلب مناسب لموقعك الحالي...'
+                    : 'Waiting for nearest matching delivery order...'}
+                </div>
+              )}
+            </div>
+          </>
+        )}
+
+        {tab === 'history' && (
+          <div className="space-y-2.5">
+            {historyOrders.length === 0 ? (
+              <div className="bg-white rounded-3xl border border-slate-200 p-8 text-center text-sm text-slate-500">
+                {lang === 'ar'
+                  ? 'لا توجد رحلات مكتملة بعد'
+                  : 'No completed deliveries yet'}
+              </div>
+            ) : (
+              historyOrders.map((order) => (
+                <div
+                  key={order.id}
+                  className="bg-white rounded-2xl border border-slate-200 p-4 flex items-center justify-between"
+                >
+                  <div>
+                    <div className="text-xs font-bold text-slate-400">{order.id}</div>
+                    <div className="font-bold text-sm text-slate-900">
+                      {lang === 'ar' ? order.storeNameAr : order.storeNameEn}
+                    </div>
+                    <div className="text-xs text-slate-500">{order.deliveryAddress}</div>
+                  </div>
+                  <div className="text-end">
+                    <div className="font-extrabold text-sm text-emerald-700">
+                      +{order.deliveryFee} {lang === 'ar' ? 'ج.م' : 'EGP'}
+                    </div>
+                    <span className="text-[11px] font-bold text-slate-500">
+                      {lang === 'ar'
+                        ? ORDER_STATUS_LABELS[order.status].ar
+                        : ORDER_STATUS_LABELS[order.status].en}
+                    </span>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+      </main>
+
+      {/* In-Trip Customer Chat Modal */}
+      {chatOpen && activeOrder && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white w-full max-w-md rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col max-h-[82vh]">
+            <div className="p-4 border-b border-slate-100 flex items-center justify-between">
+              <div>
+                <h4 className="font-extrabold text-sm text-slate-900">
+                  {lang === 'ar'
+                    ? `محادثة العميل (${activeOrder.customerName})`
+                    : `Customer Chat (${activeOrder.customerName})`}
+                </h4>
+                <p className="text-[11px] text-slate-500">{activeOrder.id}</p>
+              </div>
+              <button
+                onClick={() => setChatOpen(false)}
+                className="p-2 rounded-xl bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 space-y-2.5 bg-slate-50 min-h-[220px]">
+              {chatMessages.map((m) => {
+                const mine = m.senderId === driver.userId;
+                return (
+                  <div
+                    key={m.id}
+                    className={`flex ${mine ? 'justify-end' : 'justify-start'}`}
+                  >
+                    <div
+                      className={`max-w-[82%] rounded-2xl px-3.5 py-2 text-xs shadow-sm ${
+                        mine
+                          ? 'bg-slate-900 text-white'
+                          : 'bg-white border border-slate-200 text-slate-800'
+                      }`}
+                    >
+                      <div className="text-[10px] opacity-70 font-bold mb-0.5">
+                        {m.senderName}
+                      </div>
+                      <div>{m.text}</div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="p-3 border-t border-slate-100 space-y-2 bg-white rounded-b-3xl">
+              <div className="flex gap-1.5 overflow-x-auto pb-1">
+                {(lang === 'ar'
+                  ? [
+                      'وصلت المتجر وجاري استلام الطلب',
+                      'أنا في الطريق إليك الآن',
+                      'وصلت أمام العنوان',
+                    ]
+                  : [
+                      'Arrived at store for pickup',
+                      'On my way to you now',
+                      'Arrived at your address',
+                    ]
+                ).map((q) => (
+                  <button
+                    key={q}
+                    onClick={() => handleSendChat(q)}
+                    className="px-2.5 py-1 rounded-xl bg-emerald-50 text-emerald-800 text-[11px] font-bold whitespace-nowrap"
+                  >
+                    {q}
+                  </button>
+                ))}
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleSendChat();
+                }}
+                className="flex gap-2"
+              >
+                <input
+                  type="text"
+                  value={chatText}
+                  onChange={(e) => setChatText(e.target.value)}
+                  placeholder={lang === 'ar' ? 'اكتب رسالة للعميل...' : 'Message customer...'}
+                  className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  className="px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                </button>
+              </form>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

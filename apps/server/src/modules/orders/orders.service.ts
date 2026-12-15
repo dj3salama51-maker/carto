@@ -1,0 +1,845 @@
+import crypto from 'node:crypto';
+import {
+  calculateDeliveryFee,
+  estimateEtaMinutes,
+  haversineDistanceKm,
+  type AddressDetails,
+  type DispatchScoreInfo,
+  type DriverMatchCandidate,
+  type Order,
+  type OrderItem,
+  type OrderMessage,
+  type OrderReview,
+  type OrderStatus,
+  type OrderTimelineEvent,
+  type UserRole,
+  type VehicleType,
+} from '@carto/shared';
+import type { CartoDb } from '../../core/db/database.js';
+import type { EventBus } from '../../core/events.js';
+import type { ProductRow, StoreRow } from '../catalog/catalog.routes.js';
+import type { GeoService } from '../geo/geo.service.js';
+import type { PreferencesService } from '../preferences/preferences.service.js';
+import type { PromosService } from '../promos/promos.service.js';
+
+interface OrderJoinedRow {
+  id: string;
+  customer_id: string;
+  customer_name?: string;
+  customer_phone?: string;
+  store_id: string;
+  store_name_ar?: string;
+  store_name_en?: string;
+  store_lat?: number;
+  store_lng?: number;
+  store_address_ar?: string;
+  store_address_en?: string;
+  driver_id: string | null;
+  driver_name?: string | null;
+  driver_phone?: string | null;
+  driver_vehicle?: VehicleType | null;
+  driver_lat?: number | null;
+  driver_lng?: number | null;
+  driver_rating?: number | null;
+  status: OrderStatus;
+  items_json: string;
+  subtotal: number;
+  delivery_fee: number;
+  promo_code?: string | null;
+  discount_amount?: number;
+  total: number;
+  delivery_address: string;
+  delivery_lat: number;
+  delivery_lng: number;
+  delivery_details_json?: string | null;
+  payment_method: 'cash' | 'card';
+  notes: string;
+  rejected_driver_ids_json: string;
+  dispatch_score_json: string | null;
+  timeline_json?: string;
+  rating_given_json?: string | null;
+  ai_assisted: number;
+  eta_minutes: number;
+  created_at: string;
+  updated_at: string;
+}
+
+interface OrderMessageRow {
+  id: string;
+  order_id: string;
+  sender_id: string;
+  sender_role: UserRole;
+  sender_name: string;
+  text: string;
+  created_at: string;
+}
+
+const VALID_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
+  pending: ['assigned', 'cancelled'],
+  assigned: ['accepted', 'pending', 'cancelled'],
+  accepted: ['preparing', 'picked_up', 'cancelled'],
+  preparing: ['picked_up', 'cancelled'],
+  picked_up: ['on_the_way', 'delivered', 'cancelled'],
+  on_the_way: ['delivered', 'cancelled'],
+  delivered: [],
+  cancelled: [],
+};
+
+const STATUS_TIMELINE_NOTES: Record<
+  OrderStatus,
+  { ar: string; en: string }
+> = {
+  pending: { ar: 'تم استلام الطلب وجاري البحث عن دليفري', en: 'Order received, finding driver' },
+  assigned: { ar: 'تم ترشيح أقرب دليفري للطلب', en: 'Nearest driver matched' },
+  accepted: { ar: 'قبل الدليفري الطلب ويتجه للمتجر', en: 'Driver accepted and heading to store' },
+  preparing: { ar: 'المتجر يجهز طلبك الآن', en: 'Store is preparing your order' },
+  picked_up: { ar: 'استلم الدليفري الطلب من المتجر', en: 'Driver picked up order from store' },
+  on_the_way: { ar: 'الدليفري في الطريق إلى موقعك', en: 'Driver is on the way to you' },
+  delivered: { ar: 'تم تسليم الطلب بنجاح', en: 'Order delivered successfully' },
+  cancelled: { ar: 'تم إلغاء الطلب', en: 'Order was cancelled' },
+};
+
+function mapOrderRow(row: OrderJoinedRow): Order {
+  let timeline: OrderTimelineEvent[] = [];
+  if (row.timeline_json) {
+    try {
+      timeline = JSON.parse(row.timeline_json) as OrderTimelineEvent[];
+    } catch {
+      timeline = [];
+    }
+  }
+
+  let deliveryDetails: AddressDetails | null = null;
+  if (row.delivery_details_json) {
+    try {
+      deliveryDetails = JSON.parse(row.delivery_details_json) as AddressDetails;
+    } catch {
+      deliveryDetails = null;
+    }
+  }
+
+  let ratingGiven: OrderReview | null = null;
+  if (row.rating_given_json) {
+    try {
+      ratingGiven = JSON.parse(row.rating_given_json) as OrderReview;
+    } catch {
+      ratingGiven = null;
+    }
+  }
+
+  return {
+    id: row.id,
+    customerId: row.customer_id,
+    customerName: row.customer_name,
+    customerPhone: row.customer_phone,
+    storeId: row.store_id,
+    storeNameAr: row.store_name_ar,
+    storeNameEn: row.store_name_en,
+    storeLat: row.store_lat,
+    storeLng: row.store_lng,
+    storeAddressAr: row.store_address_ar,
+    storeAddressEn: row.store_address_en,
+    driverId: row.driver_id,
+    driverName: row.driver_name ?? null,
+    driverPhone: row.driver_phone ?? null,
+    driverVehicle: row.driver_vehicle ?? null,
+    driverLat: row.driver_lat ?? null,
+    driverLng: row.driver_lng ?? null,
+    driverRating: row.driver_rating ?? null,
+    status: row.status,
+    items: JSON.parse(row.items_json) as OrderItem[],
+    subtotal: row.subtotal,
+    deliveryFee: row.delivery_fee,
+    promoCode: row.promo_code ?? null,
+    discountAmount: row.discount_amount ?? 0,
+    total: row.total,
+    deliveryAddress: row.delivery_address,
+    deliveryLat: row.delivery_lat,
+    deliveryLng: row.delivery_lng,
+    deliveryDetails,
+    paymentMethod: row.payment_method,
+    notes: row.notes,
+    rejectedDriverIds: JSON.parse(row.rejected_driver_ids_json) as string[],
+    dispatchScore: row.dispatch_score_json
+      ? (JSON.parse(row.dispatch_score_json) as DispatchScoreInfo)
+      : null,
+    timeline,
+    ratingGiven,
+    aiAssisted: row.ai_assisted === 1,
+    etaMinutes: row.eta_minutes,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export class OrdersService {
+  constructor(
+    private readonly db: CartoDb,
+    private readonly geoService: GeoService,
+    private readonly preferencesService: PreferencesService,
+    private readonly promosService: PromosService,
+    private readonly events: EventBus
+  ) {}
+
+  private baseSelectSql(): string {
+    return `
+      SELECT o.*,
+        cu.name AS customer_name, cu.phone AS customer_phone,
+        s.name_ar AS store_name_ar, s.name_en AS store_name_en,
+        s.lat AS store_lat, s.lng AS store_lng,
+        s.address_ar AS store_address_ar, s.address_en AS store_address_en,
+        du.name AS driver_name, du.phone AS driver_phone,
+        dr.vehicle_type AS driver_vehicle, dr.lat AS driver_lat,
+        dr.lng AS driver_lng, dr.rating AS driver_rating
+      FROM orders o
+      JOIN users cu ON o.customer_id = cu.id
+      JOIN stores s ON o.store_id = s.id
+      LEFT JOIN users du ON o.driver_id = du.id
+      LEFT JOIN drivers dr ON o.driver_id = dr.user_id
+    `;
+  }
+
+  getOrderById(orderId: string): Order | null {
+    const row = this.db
+      .prepare(`${this.baseSelectSql()} WHERE o.id = ?`)
+      .get(orderId) as OrderJoinedRow | undefined;
+    return row ? mapOrderRow(row) : null;
+  }
+
+  listOrdersForActor(actor: { userId: string; role: UserRole }): Order[] {
+    if (actor.role === 'admin') {
+      const rows = this.db
+        .prepare(`${this.baseSelectSql()} ORDER BY o.created_at DESC`)
+        .all() as unknown as OrderJoinedRow[];
+      return rows.map(mapOrderRow);
+    }
+
+    if (actor.role === 'driver') {
+      const rows = this.db
+        .prepare(`${this.baseSelectSql()} WHERE o.driver_id = ? ORDER BY o.created_at DESC`)
+        .all(actor.userId) as unknown as OrderJoinedRow[];
+      return rows.map(mapOrderRow);
+    }
+
+    const rows = this.db
+      .prepare(`${this.baseSelectSql()} WHERE o.customer_id = ? ORDER BY o.created_at DESC`)
+      .all(actor.userId) as unknown as OrderJoinedRow[];
+    return rows.map(mapOrderRow);
+  }
+
+  createOrder(
+    customerId: string,
+    input: {
+      storeId: string;
+      items: Array<{ productId: string; quantity: number }>;
+      deliveryAddress: string;
+      deliveryLat: number;
+      deliveryLng: number;
+      deliveryDetails?: AddressDetails;
+      promoCode?: string;
+      paymentMethod?: 'cash' | 'card';
+      notes?: string;
+      aiAssisted?: boolean;
+    }
+  ): Order {
+    const store = this.db
+      .prepare('SELECT * FROM stores WHERE id = ?')
+      .get(input.storeId) as StoreRow | undefined;
+    if (!store) {
+      throw new Error('Store not found');
+    }
+    if (input.items.length === 0) {
+      throw new Error('Order must contain at least one item');
+    }
+
+    const productIds = input.items.map((i) => i.productId);
+    const placeholders = productIds.map(() => '?').join(',');
+    const productRows = this.db
+      .prepare(`SELECT * FROM products WHERE store_id = ? AND id IN (${placeholders})`)
+      .all(input.storeId, ...productIds) as unknown as ProductRow[];
+
+    const productMap = new Map(productRows.map((p) => [p.id, p]));
+    const orderItems: OrderItem[] = [];
+    let subtotal = 0;
+    let totalWeight = 0;
+
+    for (const reqItem of input.items) {
+      const product = productMap.get(reqItem.productId);
+      if (!product) {
+        throw new Error(`Product ${reqItem.productId} not found in store`);
+      }
+      const tags = JSON.parse(product.tags_json) as string[];
+      subtotal += product.price * reqItem.quantity;
+      totalWeight += product.weight_kg * reqItem.quantity;
+      orderItems.push({
+        productId: product.id,
+        nameAr: product.name_ar,
+        nameEn: product.name_en,
+        price: product.price,
+        quantity: reqItem.quantity,
+        weightKg: product.weight_kg,
+        imageEmoji: product.image_emoji,
+        tags,
+      });
+    }
+
+    const storeLoc = { lat: store.lat, lng: store.lng };
+    const customerLoc = { lat: input.deliveryLat, lng: input.deliveryLng };
+    const tripDistanceKm = haversineDistanceKm(storeLoc, customerLoc);
+    const deliveryFee = calculateDeliveryFee(tripDistanceKm, store.delivery_fee_base);
+
+    let appliedPromo: string | null = null;
+    let discountAmount = 0;
+    if (input.promoCode && input.promoCode.trim()) {
+      const promoResult = this.promosService.validatePromo(
+        input.promoCode,
+        subtotal,
+        deliveryFee
+      );
+      if (!promoResult.valid) {
+        throw new Error(promoResult.reasonEn ?? 'Invalid promo code');
+      }
+      appliedPromo = promoResult.promo!.code;
+      discountAmount = promoResult.discountAmount;
+    }
+
+    const total = Math.max(
+      0,
+      Math.round((subtotal + deliveryFee - discountAmount) * 100) / 100
+    );
+    const heavyOrder = totalWeight > 5;
+
+    const candidates = this.geoService.findNearestDrivers(storeLoc, customerLoc, {
+      heavyOrder,
+      basePrepMinutes: store.prep_minutes,
+      limit: 5,
+    });
+
+    const chosen = candidates[0] ?? null;
+    const status: OrderStatus = chosen ? 'assigned' : 'pending';
+    const etaMinutes = chosen
+      ? chosen.etaMinutes
+      : estimateEtaMinutes(tripDistanceKm, 'motorcycle', store.prep_minutes);
+
+    const dispatchScore: DispatchScoreInfo | null = chosen
+      ? {
+          distanceToStoreKm: chosen.distanceToStoreKm,
+          totalTripKm: chosen.totalTripKm,
+          score: chosen.score,
+          vehicleType: chosen.vehicleType,
+          driverRating: chosen.rating,
+          reasonAr: `الأقرب للمتجر (${chosen.distanceToStoreKm} كم) بتقييم ${chosen.rating}★`,
+          reasonEn: `Nearest to store (${chosen.distanceToStoreKm} km) • ${chosen.rating}★`,
+        }
+      : null;
+
+    const id = `ORD-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+    const now = new Date().toISOString();
+
+    const timeline: OrderTimelineEvent[] = [
+      {
+        status: 'pending',
+        timestamp: now,
+        noteAr: STATUS_TIMELINE_NOTES.pending.ar,
+        noteEn: STATUS_TIMELINE_NOTES.pending.en,
+      },
+    ];
+    if (chosen) {
+      timeline.push({
+        status: 'assigned',
+        timestamp: now,
+        noteAr: `تم ترشيح ${chosen.name} (${chosen.distanceToStoreKm} كم من المتجر)`,
+        noteEn: `Matched ${chosen.name} (${chosen.distanceToStoreKm} km to store)`,
+      });
+    }
+
+    this.db
+      .prepare(`
+        INSERT INTO orders (
+          id, customer_id, store_id, driver_id, status, items_json,
+          subtotal, delivery_fee, promo_code, discount_amount, total,
+          delivery_address, delivery_lat, delivery_lng, delivery_details_json,
+          payment_method, notes, rejected_driver_ids_json, dispatch_score_json,
+          timeline_json, ai_assisted, eta_minutes, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        id,
+        customerId,
+        input.storeId,
+        chosen ? chosen.driverId : null,
+        status,
+        JSON.stringify(orderItems),
+        subtotal,
+        deliveryFee,
+        appliedPromo,
+        discountAmount,
+        total,
+        input.deliveryAddress,
+        input.deliveryLat,
+        input.deliveryLng,
+        input.deliveryDetails ? JSON.stringify(input.deliveryDetails) : null,
+        input.paymentMethod ?? 'cash',
+        input.notes ?? '',
+        dispatchScore ? JSON.stringify(dispatchScore) : null,
+        JSON.stringify(timeline),
+        input.aiAssisted ? 1 : 0,
+        etaMinutes,
+        now,
+        now
+      );
+
+    for (const item of orderItems) {
+      this.preferencesService.recordSignal(customerId, {
+        signalType: 'order',
+        category: store.category,
+        tags: item.tags,
+        storeId: store.id,
+        productId: item.productId,
+        weight: Math.min(3, item.quantity),
+      });
+    }
+
+    const created = this.getOrderById(id)!;
+    this.events.emit('order:created', { order: created });
+    if (chosen) {
+      this.events.emit('order:assigned', {
+        order: created,
+        driverId: chosen.driverId,
+        previousDriverId: null,
+      });
+    }
+    return created;
+  }
+
+  respondToAssignment(orderId: string, driverId: string, accept: boolean): Order {
+    const order = this.getOrderById(orderId);
+    if (!order) {
+      throw new Error('Order not found');
+    }
+    if (order.driverId !== driverId || order.status !== 'assigned') {
+      throw new Error('Order is not currently assigned to this driver');
+    }
+
+    const now = new Date().toISOString();
+
+    if (accept) {
+      const nextTimeline = [
+        ...order.timeline,
+        {
+          status: 'accepted' as OrderStatus,
+          timestamp: now,
+          noteAr: `${order.driverName ?? 'الدليفري'} قبل الطلب ويتجه للمتجر`,
+          noteEn: `${order.driverName ?? 'Driver'} accepted and is heading to store`,
+        },
+      ];
+      this.db
+        .prepare(
+          "UPDATE orders SET status = 'accepted', timeline_json = ?, updated_at = ? WHERE id = ?"
+        )
+        .run(JSON.stringify(nextTimeline), now, orderId);
+      this.geoService.updateDriverDuty(driverId, { isAvailable: false });
+
+      const updated = this.getOrderById(orderId)!;
+      this.events.emit('order:updated', { order: updated });
+      return updated;
+    }
+
+    const nextRejected = [...new Set([...order.rejectedDriverIds, driverId])];
+    const storeLoc = { lat: order.storeLat ?? 30.0444, lng: order.storeLng ?? 31.2357 };
+    const customerLoc = { lat: order.deliveryLat, lng: order.deliveryLng };
+    const totalWeight = order.items.reduce(
+      (sum, i) => sum + i.weightKg * i.quantity,
+      0
+    );
+
+    const candidates = this.geoService.findNearestDrivers(storeLoc, customerLoc, {
+      excludeDriverIds: nextRejected,
+      heavyOrder: totalWeight > 5,
+      limit: 5,
+    });
+
+    const nextDriver = candidates[0] ?? null;
+
+    if (nextDriver) {
+      const dispatchScore: DispatchScoreInfo = {
+        distanceToStoreKm: nextDriver.distanceToStoreKm,
+        totalTripKm: nextDriver.totalTripKm,
+        score: nextDriver.score,
+        vehicleType: nextDriver.vehicleType,
+        driverRating: nextDriver.rating,
+        reasonAr: `تحويل تلقائي للأقرب (${nextDriver.distanceToStoreKm} كم) بتقييم ${nextDriver.rating}★`,
+        reasonEn: `Auto-cascaded to nearest (${nextDriver.distanceToStoreKm} km) • ${nextDriver.rating}★`,
+      };
+
+      const nextTimeline = [
+        ...order.timeline,
+        {
+          status: 'assigned' as OrderStatus,
+          timestamp: now,
+          noteAr: `تم التحويل تلقائياً إلى ${nextDriver.name} (${nextDriver.distanceToStoreKm} كم)`,
+          noteEn: `Auto-cascaded to ${nextDriver.name} (${nextDriver.distanceToStoreKm} km)`,
+        },
+      ];
+
+      this.db
+        .prepare(`
+          UPDATE orders
+          SET driver_id = ?, status = 'assigned', rejected_driver_ids_json = ?,
+              dispatch_score_json = ?, timeline_json = ?, eta_minutes = ?, updated_at = ?
+          WHERE id = ?
+        `)
+        .run(
+          nextDriver.driverId,
+          JSON.stringify(nextRejected),
+          JSON.stringify(dispatchScore),
+          JSON.stringify(nextTimeline),
+          nextDriver.etaMinutes,
+          now,
+          orderId
+        );
+
+      const updated = this.getOrderById(orderId)!;
+      this.events.emit('order:assigned', {
+        order: updated,
+        driverId: nextDriver.driverId,
+        previousDriverId: driverId,
+      });
+      this.events.emit('order:updated', { order: updated });
+      return updated;
+    }
+
+    const nextTimeline = [
+      ...order.timeline,
+      {
+        status: 'pending' as OrderStatus,
+        timestamp: now,
+        noteAr: 'لا يوجد سائقون متاحون حالياً — في انتظار أقرب كابتن',
+        noteEn: 'No drivers currently free — awaiting next available rider',
+      },
+    ];
+
+    this.db
+      .prepare(`
+        UPDATE orders
+        SET driver_id = NULL, status = 'pending', rejected_driver_ids_json = ?,
+            dispatch_score_json = NULL, timeline_json = ?, updated_at = ?
+        WHERE id = ?
+      `)
+      .run(JSON.stringify(nextRejected), JSON.stringify(nextTimeline), now, orderId);
+
+    const updated = this.getOrderById(orderId)!;
+    this.events.emit('order:updated', { order: updated });
+    return updated;
+  }
+
+  updateOrderStatus(
+    orderId: string,
+    actor: { userId: string; role: UserRole },
+    nextStatus: OrderStatus
+  ): Order {
+    const order = this.getOrderById(orderId);
+    if (!order) {
+      throw new Error('Order not found');
+    }
+
+    if (actor.role === 'customer') {
+      if (order.customerId !== actor.userId || nextStatus !== 'cancelled') {
+        throw new Error('Customers can only cancel their own active orders');
+      }
+    } else if (actor.role === 'driver') {
+      if (order.driverId !== actor.userId) {
+        throw new Error('Order is not assigned to this driver');
+      }
+    }
+
+    const allowed = VALID_TRANSITIONS[order.status] ?? [];
+    if (!allowed.includes(nextStatus)) {
+      throw new Error(`Cannot transition order from ${order.status} to ${nextStatus}`);
+    }
+
+    const now = new Date().toISOString();
+    const note = STATUS_TIMELINE_NOTES[nextStatus];
+    const nextTimeline = [
+      ...order.timeline,
+      {
+        status: nextStatus,
+        timestamp: now,
+        noteAr: note.ar,
+        noteEn: note.en,
+      },
+    ];
+
+    this.db
+      .prepare('UPDATE orders SET status = ?, timeline_json = ?, updated_at = ? WHERE id = ?')
+      .run(nextStatus, JSON.stringify(nextTimeline), now, orderId);
+
+    if (nextStatus === 'delivered' && order.driverId) {
+      this.db
+        .prepare(`
+          UPDATE drivers
+          SET is_available = 1,
+              completed_trips = completed_trips + 1,
+              total_earnings = total_earnings + ?,
+              updated_at = ?
+          WHERE user_id = ?
+        `)
+        .run(order.deliveryFee, now, order.driverId);
+
+      const driverProfile = this.geoService.getDriverProfile(order.driverId);
+      if (driverProfile) {
+        this.events.emit('driver:status', { driver: driverProfile });
+      }
+    } else if (nextStatus === 'cancelled' && order.driverId) {
+      this.geoService.updateDriverDuty(order.driverId, { isAvailable: true });
+    }
+
+    const updated = this.getOrderById(orderId)!;
+    this.events.emit('order:updated', { order: updated });
+    return updated;
+  }
+
+  reassignDriver(orderId: string, driverId: string): Order {
+    const order = this.getOrderById(orderId);
+    if (!order) {
+      throw new Error('Order not found');
+    }
+    const driver = this.geoService.getDriverProfile(driverId);
+    if (!driver) {
+      throw new Error('Target driver not found');
+    }
+
+    const storeLoc = { lat: order.storeLat ?? 30.0444, lng: order.storeLng ?? 31.2357 };
+    const dist = haversineDistanceKm({ lat: driver.lat, lng: driver.lng }, storeLoc);
+    const totalTripKm =
+      dist +
+      haversineDistanceKm(storeLoc, {
+        lat: order.deliveryLat,
+        lng: order.deliveryLng,
+      });
+
+    const dispatchScore: DispatchScoreInfo = {
+      distanceToStoreKm: dist,
+      totalTripKm: Math.round(totalTripKm * 100) / 100,
+      score: dist,
+      vehicleType: driver.vehicleType,
+      driverRating: driver.rating,
+      reasonAr: `تعيين إداري مباشر (${dist} كم من المتجر)`,
+      reasonEn: `Admin manual dispatch (${dist} km from store)`,
+    };
+
+    const previousDriverId = order.driverId;
+    if (previousDriverId && previousDriverId !== driverId) {
+      this.geoService.updateDriverDuty(previousDriverId, { isAvailable: true });
+    }
+
+    const now = new Date().toISOString();
+    const nextTimeline = [
+      ...order.timeline,
+      {
+        status: 'assigned' as OrderStatus,
+        timestamp: now,
+        noteAr: `إعادة تعيين إدارية إلى ${driver.name} (${dist} كم)`,
+        noteEn: `Admin reassigned to ${driver.name} (${dist} km)`,
+      },
+    ];
+
+    this.db
+      .prepare(`
+        UPDATE orders
+        SET driver_id = ?, status = 'assigned', dispatch_score_json = ?, timeline_json = ?, updated_at = ?
+        WHERE id = ?
+      `)
+      .run(
+        driverId,
+        JSON.stringify(dispatchScore),
+        JSON.stringify(nextTimeline),
+        now,
+        orderId
+      );
+
+    const updated = this.getOrderById(orderId)!;
+    this.events.emit('order:assigned', {
+      order: updated,
+      driverId,
+      previousDriverId,
+    });
+    this.events.emit('order:updated', { order: updated });
+    return updated;
+  }
+
+  getOrderCandidates(orderId: string): DriverMatchCandidate[] {
+    const order = this.getOrderById(orderId);
+    if (!order) {
+      throw new Error('Order not found');
+    }
+    const totalWeight = order.items.reduce(
+      (sum, i) => sum + i.weightKg * i.quantity,
+      0
+    );
+    return this.geoService.findNearestDrivers(
+      { lat: order.storeLat ?? 30.0444, lng: order.storeLng ?? 31.2357 },
+      { lat: order.deliveryLat, lng: order.deliveryLng },
+      {
+        excludeDriverIds: order.rejectedDriverIds,
+        heavyOrder: totalWeight > 5,
+        limit: 10,
+      }
+    );
+  }
+
+  listMessages(orderId: string): OrderMessage[] {
+    const rows = this.db
+      .prepare('SELECT * FROM order_messages WHERE order_id = ? ORDER BY created_at ASC')
+      .all(orderId) as unknown as OrderMessageRow[];
+
+    return rows.map((r) => ({
+      id: r.id,
+      orderId: r.order_id,
+      senderId: r.sender_id,
+      senderRole: r.sender_role,
+      senderName: r.sender_name,
+      text: r.text,
+      createdAt: r.created_at,
+    }));
+  }
+
+  sendMessage(
+    orderId: string,
+    sender: { userId: string; role: UserRole; name: string },
+    text: string
+  ): OrderMessage {
+    const order = this.getOrderById(orderId);
+    if (!order) {
+      throw new Error('Order not found');
+    }
+
+    if (
+      sender.role !== 'admin' &&
+      order.customerId !== sender.userId &&
+      order.driverId !== sender.userId
+    ) {
+      throw new Error('Not authorized to message on this order');
+    }
+
+    const message: OrderMessage = {
+      id: `msg-${crypto.randomUUID()}`,
+      orderId,
+      senderId: sender.userId,
+      senderRole: sender.role,
+      senderName: sender.name,
+      text: text.trim(),
+      createdAt: new Date().toISOString(),
+    };
+
+    this.db
+      .prepare(`
+        INSERT INTO order_messages (id, order_id, sender_id, sender_role, sender_name, text, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        message.id,
+        message.orderId,
+        message.senderId,
+        message.senderRole,
+        message.senderName,
+        message.text,
+        message.createdAt
+      );
+
+    this.events.emit('order:message', {
+      orderId,
+      customerId: order.customerId,
+      driverId: order.driverId,
+      message,
+    });
+
+    return message;
+  }
+
+  submitReview(
+    orderId: string,
+    customerId: string,
+    input: { storeRating: number; driverRating: number; comment?: string }
+  ): Order {
+    const order = this.getOrderById(orderId);
+    if (!order) {
+      throw new Error('Order not found');
+    }
+    if (order.customerId !== customerId) {
+      throw new Error('Only the order customer can review this order');
+    }
+    if (order.status !== 'delivered') {
+      throw new Error('Order can only be reviewed after delivery');
+    }
+    if (order.ratingGiven) {
+      throw new Error('Order has already been reviewed');
+    }
+
+    const now = new Date().toISOString();
+    const review: OrderReview = {
+      storeRating: input.storeRating,
+      driverRating: input.driverRating,
+      comment: (input.comment ?? '').trim(),
+      createdAt: now,
+    };
+
+    this.db
+      .prepare(`
+        INSERT INTO order_reviews (id, order_id, customer_id, store_id, driver_id, store_rating, driver_rating, comment, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        `rev-${crypto.randomUUID()}`,
+        orderId,
+        customerId,
+        order.storeId,
+        order.driverId,
+        review.storeRating,
+        review.driverRating,
+        review.comment,
+        now
+      );
+
+    this.db
+      .prepare('UPDATE orders SET rating_given_json = ?, updated_at = ? WHERE id = ?')
+      .run(JSON.stringify(review), now, orderId);
+
+    // Update store aggregate rating cleanly
+    const storeRow = this.db
+      .prepare('SELECT rating, review_count FROM stores WHERE id = ?')
+      .get(order.storeId) as { rating: number; review_count: number } | undefined;
+    if (storeRow) {
+      const nextCount = (storeRow.review_count || 100) + 1;
+      const nextRating =
+        Math.round(
+          ((storeRow.rating * (nextCount - 1) + review.storeRating) / nextCount) *
+            100
+        ) / 100;
+      this.db
+        .prepare('UPDATE stores SET rating = ?, review_count = ? WHERE id = ?')
+        .run(nextRating, nextCount, order.storeId);
+    }
+
+    // Update driver aggregate rating
+    if (order.driverId) {
+      const drvRow = this.db
+        .prepare('SELECT rating, completed_trips FROM drivers WHERE user_id = ?')
+        .get(order.driverId) as { rating: number; completed_trips: number } | undefined;
+      if (drvRow) {
+        const weight = Math.max(10, drvRow.completed_trips);
+        const nextDrvRating =
+          Math.round(
+            ((drvRow.rating * (weight - 1) + review.driverRating) / weight) * 100
+          ) / 100;
+        this.db
+          .prepare('UPDATE drivers SET rating = ? WHERE user_id = ?')
+          .run(nextDrvRating, order.driverId);
+      }
+    }
+
+    const updated = this.getOrderById(orderId)!;
+    this.events.emit('order:updated', { order: updated });
+    return updated;
+  }
+}
