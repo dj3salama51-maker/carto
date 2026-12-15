@@ -40,6 +40,48 @@ function ensureColumn(
   }
 }
 
+function migrateUsersTableForMerchantRole(db: DatabaseSync): void {
+  const row = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'")
+    .get() as { sql?: string } | undefined;
+  if (!row?.sql || row.sql.includes("'merchant'")) {
+    return;
+  }
+
+  // Safely rebuild users table to widen role CHECK constraint for merchant portal accounts
+  db.exec('PRAGMA foreign_keys = OFF;');
+  db.exec(`
+    BEGIN;
+    CREATE TABLE users_new (
+      id TEXT PRIMARY KEY,
+      email TEXT NOT NULL UNIQUE,
+      password_hash TEXT NOT NULL,
+      name TEXT NOT NULL,
+      phone TEXT NOT NULL,
+      role TEXT NOT NULL CHECK(role IN ('customer', 'driver', 'admin', 'merchant')),
+      lang TEXT NOT NULL DEFAULT 'ar',
+      store_id TEXT,
+      last_lat REAL,
+      last_lng REAL,
+      last_address TEXT NOT NULL DEFAULT '',
+      last_location_updated_at TEXT,
+      created_at TEXT NOT NULL
+    );
+    INSERT INTO users_new (
+      id, email, password_hash, name, phone, role, lang,
+      last_lat, last_lng, last_address, last_location_updated_at, created_at
+    )
+    SELECT
+      id, email, password_hash, name, phone, role, lang,
+      last_lat, last_lng, last_address, last_location_updated_at, created_at
+    FROM users;
+    DROP TABLE users;
+    ALTER TABLE users_new RENAME TO users;
+    COMMIT;
+  `);
+  db.exec('PRAGMA foreign_keys = ON;');
+}
+
 export function initSchema(db: DatabaseSync): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS users (
@@ -48,8 +90,9 @@ export function initSchema(db: DatabaseSync): void {
       password_hash TEXT NOT NULL,
       name TEXT NOT NULL,
       phone TEXT NOT NULL,
-      role TEXT NOT NULL CHECK(role IN ('customer', 'driver', 'admin')),
+      role TEXT NOT NULL CHECK(role IN ('customer', 'driver', 'admin', 'merchant')),
       lang TEXT NOT NULL DEFAULT 'ar',
+      store_id TEXT,
       created_at TEXT NOT NULL
     );
 
@@ -233,6 +276,72 @@ export function initSchema(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_signals_user ON user_preference_signals(user_id);
     CREATE INDEX IF NOT EXISTS idx_messages_order ON order_messages(order_id);
     CREATE INDEX IF NOT EXISTS idx_favorites_user ON user_favorites(user_id);
+
+    CREATE TABLE IF NOT EXISTS delivery_zones (
+      id TEXT PRIMARY KEY,
+      name_ar TEXT NOT NULL,
+      name_en TEXT NOT NULL,
+      city TEXT NOT NULL DEFAULT 'Cairo',
+      center_lat REAL NOT NULL,
+      center_lng REAL NOT NULL,
+      radius_km REAL NOT NULL DEFAULT 4,
+      surge_multiplier REAL NOT NULL DEFAULT 1,
+      base_fee_override REAL,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS wallets (
+      user_id TEXT PRIMARY KEY,
+      balance REAL NOT NULL DEFAULT 0,
+      loyalty_points INTEGER NOT NULL DEFAULT 0,
+      lifetime_earned REAL NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS wallet_transactions (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      type TEXT NOT NULL,
+      amount REAL NOT NULL DEFAULT 0,
+      points_delta INTEGER NOT NULL DEFAULT 0,
+      description_ar TEXT NOT NULL,
+      description_en TEXT NOT NULL,
+      order_id TEXT,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS driver_payouts (
+      id TEXT PRIMARY KEY,
+      driver_id TEXT NOT NULL,
+      amount REAL NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      method TEXT NOT NULL DEFAULT 'instapay',
+      note TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      processed_at TEXT,
+      FOREIGN KEY(driver_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS notifications (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      title_ar TEXT NOT NULL,
+      title_en TEXT NOT NULL,
+      body_ar TEXT NOT NULL,
+      body_en TEXT NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'order',
+      order_id TEXT,
+      is_read INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_wallet_tx_user ON wallet_transactions(user_id);
+    CREATE INDEX IF NOT EXISTS idx_payouts_driver ON driver_payouts(driver_id);
+    CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, is_read);
   `);
 
   // Safe idempotent migrations for existing Phase 1 SQLite files
@@ -254,11 +363,19 @@ export function initSchema(db: DatabaseSync): void {
   ensureColumn(db, 'orders', 'delivery_details_json', 'TEXT');
   ensureColumn(db, 'orders', 'timeline_json', "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, 'orders', 'rating_given_json', 'TEXT');
+  ensureColumn(db, 'orders', 'tip_amount', 'REAL NOT NULL DEFAULT 0');
+  ensureColumn(db, 'orders', 'surge_multiplier', 'REAL NOT NULL DEFAULT 1');
+  ensureColumn(db, 'orders', 'zone_id', 'TEXT');
+  ensureColumn(db, 'orders', 'scheduled_for', 'TEXT');
+  ensureColumn(db, 'orders', 'loyalty_points_earned', 'INTEGER NOT NULL DEFAULT 0');
 
   ensureColumn(db, 'users', 'last_lat', 'REAL');
   ensureColumn(db, 'users', 'last_lng', 'REAL');
   ensureColumn(db, 'users', 'last_address', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'users', 'last_location_updated_at', 'TEXT');
+  ensureColumn(db, 'users', 'store_id', 'TEXT');
+
+  migrateUsersTableForMerchantRole(db);
 
   ensureColumn(db, 'drivers', 'gps_source', "TEXT NOT NULL DEFAULT 'stored'");
   ensureColumn(db, 'drivers', 'last_live_gps_at', 'TEXT');

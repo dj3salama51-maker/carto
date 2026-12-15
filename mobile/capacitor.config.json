@@ -1,0 +1,17 @@
+{
+  "appId": "app.carto.mobile",
+  "appName": "Carto",
+  "webDir": "../apps/customer/dist",
+  "server": {
+    "url": "https://carto-production-61c6bd43.up.railway.app",
+    "cleartext": false
+  },
+  "plugins": {
+    "Geolocation": {
+      "enableHighAccuracy": true
+    },
+    "PushNotifications": {
+      "presentationOptions": ["badge", "sound", "alert"]
+    }
+  }
+}

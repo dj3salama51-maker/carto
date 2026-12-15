@@ -8,6 +8,7 @@ COPY packages/shared/package.json ./packages/shared/package.json
 COPY apps/server/package.json ./apps/server/package.json
 COPY apps/customer/package.json ./apps/customer/package.json
 COPY apps/delivery/package.json ./apps/delivery/package.json
+COPY apps/merchant/package.json ./apps/merchant/package.json
 COPY apps/admin/package.json ./apps/admin/package.json
 
 RUN npm ci --no-audit --no-fund || npm install --no-audit --no-fund

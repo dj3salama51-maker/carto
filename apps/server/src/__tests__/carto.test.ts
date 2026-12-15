@@ -490,8 +490,8 @@ describe('Carto End-to-End Pro API Lifecycle', () => {
         Authorization: `Bearer ${customerToken}`,
       },
       body: JSON.stringify({
-        storeId: 'store-carto-mart',
-        items: [{ productId: 'prod-9', quantity: 1 }],
+        storeId: 'store-quick-tech',
+        items: [{ productId: 'prod-27', quantity: 1 }],
         deliveryAddress: 'الزمالك',
         deliveryLat: 30.055,
         deliveryLng: 31.225,
@@ -851,5 +851,192 @@ describe('Carto End-to-End Pro API Lifecycle', () => {
     } finally {
       customerSocket.close();
     }
+  });
+
+  it('supports Phase 2-4 expansion: Zones/Surge, Wallet/Loyalty/Tipping/Refunds, Notifications, Driver Payouts, Merchant Portal & Analytics', async () => {
+    appCtx.db.exec("UPDATE orders SET status = 'delivered' WHERE status != 'delivered'");
+    appCtx.db.exec('UPDATE drivers SET is_available = 1, is_online = 1');
+
+    // 1. Zones detect & Admin Surge update
+    const detectRes = await fetch(`${baseUrl}/api/zones/detect?lat=30.056&lng=31.225`);
+    assert.equal(detectRes.status, 200);
+    const detected = (await detectRes.json()) as { zone: { id: string; surgeMultiplier: number } | null };
+    assert.equal(detected.zone?.id, 'zone-zamalek');
+
+    const newZoneRes = await fetch(`${baseUrl}/api/admin/zones`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({
+        nameAr: 'مدينة نصر',
+        nameEn: 'Nasr City',
+        centerLat: 30.06,
+        centerLng: 31.33,
+        radiusKm: 4,
+        surgeMultiplier: 1.2,
+      }),
+    });
+    assert.equal(newZoneRes.status, 201);
+    const createdZoneId = ((await newZoneRes.json()) as { zone: { id: string } }).zone.id;
+
+    // 2. Wallet Top-Up + Wallet Order with Tip & Scheduled Time + Cancellation Refund
+    const topupRes = await fetch(`${baseUrl}/api/wallet/topup`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${customerToken}`,
+      },
+      body: JSON.stringify({ amount: 500 }),
+    });
+    assert.equal(topupRes.status, 200);
+    const walletBefore = ((await topupRes.json()) as { wallet: { balance: number; loyaltyPoints: number } }).wallet;
+    assert.ok(walletBefore.balance >= 500);
+
+    const cancelOrderRes = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${customerToken}`,
+      },
+      body: JSON.stringify({
+        storeId: 'store-quick-tech',
+        items: [{ productId: 'prod-27', quantity: 1 }],
+        deliveryAddress: 'الزمالك',
+        deliveryLat: 30.055,
+        deliveryLng: 31.225,
+        paymentMethod: 'wallet',
+        tipAmount: 15,
+        scheduledFor: '2026-12-20T14:30:00',
+      }),
+    });
+    assert.equal(cancelOrderRes.status, 201);
+    const walletOrder = ((await cancelOrderRes.json()) as { order: Order }).order;
+    assert.equal(walletOrder.paymentMethod, 'wallet');
+    assert.equal(walletOrder.tipAmount, 15);
+    assert.equal(walletOrder.zoneId, 'zone-zamalek');
+
+    const cancelRes = await fetch(`${baseUrl}/api/orders/${walletOrder.id}/status`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${customerToken}`,
+      },
+      body: JSON.stringify({ status: 'cancelled' }),
+    });
+    assert.equal(cancelRes.status, 200);
+
+    // Balance should be fully restored after refund
+    const walletAfterRefund = (await (
+      await fetch(`${baseUrl}/api/wallet`, {
+        headers: { Authorization: `Bearer ${customerToken}` },
+      })
+    ).json()) as { wallet: { balance: number; loyaltyPoints: number } };
+    assert.equal(walletAfterRefund.wallet.balance, walletBefore.balance);
+
+    // Redeem 100 loyalty points (+25 EGP)
+    const redeemRes = await fetch(`${baseUrl}/api/wallet/redeem`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${customerToken}`,
+      },
+      body: JSON.stringify({ points: 100 }),
+    });
+    assert.equal(redeemRes.status, 200);
+    const redeemed = (await redeemRes.json()) as { creditedEgp: number };
+    assert.equal(redeemed.creditedEgp, 25);
+
+    // 3. Merchant Partner Login + Workspace + Preparing Transition
+    const merchLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'merchant@carto.app', password: 'carto123' }),
+    });
+    assert.equal(merchLoginRes.status, 200);
+    const merchToken = ((await merchLoginRes.json()) as { token: string }).token;
+
+    const merchWsRes = await fetch(`${baseUrl}/api/merchant/workspace`, {
+      headers: { Authorization: `Bearer ${merchToken}` },
+    });
+    assert.equal(merchWsRes.status, 200);
+    const merchWs = (await merchWsRes.json()) as { store: { id: string; isOpen: boolean } };
+    assert.equal(merchWs.store.id, 'store-nile-grill');
+
+    // Create an order at Nile Grill and have Merchant mark it preparing
+    const nileOrderRes = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${customerToken}`,
+      },
+      body: JSON.stringify({
+        storeId: 'store-nile-grill',
+        items: [{ productId: 'prod-1', quantity: 1 }],
+        deliveryAddress: 'وسط البلد',
+        deliveryLat: 30.0444,
+        deliveryLng: 31.2357,
+      }),
+    });
+    assert.equal(nileOrderRes.status, 201);
+    const nileOrderId = ((await nileOrderRes.json()) as { order: Order }).order.id;
+
+    const prepRes = await fetch(`${baseUrl}/api/orders/${nileOrderId}/status`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${merchToken}`,
+      },
+      body: JSON.stringify({ status: 'preparing' }),
+    });
+    assert.equal(prepRes.status, 200);
+    assert.equal(((await prepRes.json()) as { order: Order }).order.status, 'preparing');
+
+    // 4. Driver Payout Request + Admin Mark Paid
+    const payoutReqRes = await fetch(`${baseUrl}/api/drivers/me/payout`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${driver1Token}`,
+      },
+      body: JSON.stringify({ amount: 100, method: 'instapay', note: 'karim@instapay' }),
+    });
+    assert.equal(payoutReqRes.status, 201);
+    const payoutId = ((await payoutReqRes.json()) as { payout: { id: string } }).payout.id;
+
+    const settleRes = await fetch(`${baseUrl}/api/admin/payouts/${payoutId}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({ status: 'paid' }),
+    });
+    assert.equal(settleRes.status, 200);
+    assert.equal(((await settleRes.json()) as { payout: { status: string } }).payout.status, 'paid');
+
+    // 5. Notifications & Executive Analytics + Cleanup created zone
+    const notifRes = await fetch(`${baseUrl}/api/notifications`, {
+      headers: { Authorization: `Bearer ${customerToken}` },
+    });
+    assert.equal(notifRes.status, 200);
+    const notifs = (await notifRes.json()) as { notifications: Array<{ id: string }>; unreadCount: number };
+    assert.ok(notifs.notifications.length > 0);
+
+    const analyticsRes = await fetch(`${baseUrl}/api/admin/analytics`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(analyticsRes.status, 200);
+    const analyticsJson = (await analyticsRes.json()) as {
+      analytics: { totalWalletCirculation: number; revenueByStore: unknown[] };
+    };
+    assert.ok(analyticsJson.analytics.totalWalletCirculation > 0);
+
+    const delZoneRes = await fetch(`${baseUrl}/api/admin/zones/${createdZoneId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(delZoneRes.status, 200);
   });
 });

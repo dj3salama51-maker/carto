@@ -214,8 +214,109 @@ export function seedDatabase(db: CartoDb): void {
     seedInitialEntities(db);
   }
 
-  // Always ensure promo codes & rich store/product media exist (safe for existing DBs)
+  // Always ensure promo codes, rich media & Phase 2-4 zones/merchant/wallet exist
   seedPromosAndBackfillMedia(db);
+  seedPhase2To4Data(db);
+}
+
+function seedPhase2To4Data(db: CartoDb): void {
+  const now = new Date().toISOString();
+  const baseLat = DEFAULT_CAIRO_CENTER.lat;
+  const baseLng = DEFAULT_CAIRO_CENTER.lng;
+
+  const insertZone = db.prepare(`
+    INSERT OR IGNORE INTO delivery_zones (
+      id, name_ar, name_en, city, center_lat, center_lng, radius_km,
+      surge_multiplier, base_fee_override, is_active, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+  `);
+
+  insertZone.run(
+    'zone-downtown',
+    'وسط البلد والتجمع المركزي',
+    'Downtown Cairo',
+    'Cairo',
+    baseLat + 0.004,
+    baseLng + 0.004,
+    3.5,
+    1.0,
+    null,
+    now
+  );
+  insertZone.run(
+    'zone-zamalek',
+    'الزمالك والدقي',
+    'Zamalek & Dokki',
+    'Cairo',
+    baseLat + 0.012,
+    baseLng - 0.01,
+    3.5,
+    1.15,
+    null,
+    now
+  );
+  insertZone.run(
+    'zone-maadi',
+    'جاردن سيتي والمعادي',
+    'Garden City & Maadi',
+    'Cairo',
+    baseLat - 0.014,
+    baseLng + 0.009,
+    4.0,
+    1.0,
+    null,
+    now
+  );
+  insertZone.run(
+    'zone-newcairo',
+    'القاهرة الجديدة والتجمع',
+    'New Cairo',
+    'Cairo',
+    30.025,
+    31.43,
+    6.5,
+    1.25,
+    20,
+    now
+  );
+
+  // Seed demo Merchant Partner account for Nile Grill
+  const merchantPasswordHash = hashPassword('carto123');
+  db.prepare(`
+    INSERT OR IGNORE INTO users (
+      id, email, password_hash, name, phone, role, lang, store_id, created_at
+    ) VALUES (?, ?, ?, ?, ?, 'merchant', 'ar', ?, ?)
+  `).run(
+    'user-merchant-1',
+    'merchant@carto.app',
+    merchantPasswordHash,
+    'شريك نايل جريل',
+    '+201055551111',
+    'store-nile-grill',
+    now
+  );
+
+  // Seed welcome wallet for demo customer if not initialized
+  const existingWallet = db
+    .prepare('SELECT user_id FROM wallets WHERE user_id = ?')
+    .get('user-customer-1');
+  if (!existingWallet) {
+    db.prepare(`
+      INSERT OR IGNORE INTO wallets (
+        user_id, balance, loyalty_points, lifetime_earned, updated_at
+      ) VALUES ('user-customer-1', 250, 120, 250, ?)
+    `).run(now);
+    db.prepare(`
+      INSERT OR IGNORE INTO wallet_transactions (
+        id, user_id, type, amount, points_delta, description_ar, description_en, order_id, created_at
+      ) VALUES (?, 'user-customer-1', 'topup', 250, 120, ?, ?, NULL, ?)
+    `).run(
+      'wtx-welcome-1',
+      'رصيد ترحيبي + 120 نقطة ولاء في محفظة Carto',
+      'Welcome balance + 120 loyalty points in Carto Wallet',
+      now
+    );
+  }
 }
 
 function seedPromosAndBackfillMedia(db: CartoDb): void {

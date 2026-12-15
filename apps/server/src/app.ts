@@ -8,6 +8,7 @@ import { config } from './core/config.js';
 import { createDatabase } from './core/db/database.js';
 import { seedDatabase } from './core/db/seed.js';
 import { EventBus } from './core/events.js';
+import { createRateLimiter } from './core/rateLimit.js';
 import { createAdminRouter } from './modules/admin/admin.routes.js';
 import { createAIRouter } from './modules/ai/ai.routes.js';
 import { AIService } from './modules/ai/ai.service.js';
@@ -15,12 +16,19 @@ import { createAuthRouter } from './modules/auth/auth.routes.js';
 import { createCatalogRouter } from './modules/catalog/catalog.routes.js';
 import { createGeoRouter } from './modules/geo/geo.routes.js';
 import { GeoService } from './modules/geo/geo.service.js';
+import { createMerchantRouter } from './modules/merchant/merchant.routes.js';
+import { createNotificationsRouter } from './modules/notifications/notifications.routes.js';
+import { NotificationsService } from './modules/notifications/notifications.service.js';
 import { createOrdersRouter } from './modules/orders/orders.routes.js';
 import { OrdersService } from './modules/orders/orders.service.js';
 import { createPreferencesRouter } from './modules/preferences/preferences.routes.js';
 import { PreferencesService } from './modules/preferences/preferences.service.js';
 import { createPromosRouter } from './modules/promos/promos.routes.js';
 import { PromosService } from './modules/promos/promos.service.js';
+import { createWalletRouter } from './modules/wallet/wallet.routes.js';
+import { WalletService } from './modules/wallet/wallet.service.js';
+import { createZonesRouter } from './modules/zones/zones.routes.js';
+import { ZonesService } from './modules/zones/zones.service.js';
 import { attachSocketServer } from './realtime/socket.js';
 
 export interface CreateAppOptions {
@@ -53,6 +61,7 @@ function mountSpaApp(
         req.path.startsWith('/api') ||
         req.path.startsWith('/socket.io') ||
         req.path.startsWith('/delivery') ||
+        req.path.startsWith('/merchant') ||
         req.path.startsWith('/admin')
       ) {
         next();
@@ -76,16 +85,23 @@ export function createApp(options?: CreateAppOptions) {
 
   app.use(cors({ origin: config.corsOrigin }));
   app.use(express.json({ limit: '1mb' }));
+  app.use('/api', createRateLimiter({ windowMs: 60_000, maxRequests: 600, keyPrefix: 'api' }));
 
   const geoService = new GeoService(db, events);
   const preferencesService = new PreferencesService(db, events);
   const promosService = new PromosService(db);
+  const zonesService = new ZonesService(db, events);
+  const notificationsService = new NotificationsService(db, events);
+  const walletService = new WalletService(db, events);
   const ordersService = new OrdersService(
     db,
     geoService,
     preferencesService,
     promosService,
-    events
+    events,
+    zonesService,
+    walletService,
+    notificationsService
   );
   const aiService = new AIService(db, preferencesService);
 
@@ -93,7 +109,16 @@ export function createApp(options?: CreateAppOptions) {
     res.json({
       status: 'ok',
       service: 'carto-server',
-      phase: 2,
+      phase: 4,
+      features: [
+        'zones',
+        'wallet',
+        'loyalty',
+        'notifications',
+        'merchant-portal',
+        'analytics',
+        'spatial-index',
+      ],
       ai: aiService.getStatus(),
       timestamp: new Date().toISOString(),
     });
@@ -104,7 +129,11 @@ export function createApp(options?: CreateAppOptions) {
   app.use('/api', createPreferencesRouter(db, preferencesService));
   app.use('/api', createPromosRouter(promosService));
   app.use('/api', createGeoRouter(geoService));
+  app.use('/api', createZonesRouter(zonesService));
+  app.use('/api', createNotificationsRouter(notificationsService));
+  app.use('/api', createWalletRouter(walletService, notificationsService));
   app.use('/api', createOrdersRouter(ordersService));
+  app.use('/api', createMerchantRouter(db, ordersService));
   app.use('/api', createAIRouter(aiService));
   app.use('/api', createAdminRouter(db, aiService, io, geoService, events));
 
@@ -113,8 +142,9 @@ export function createApp(options?: CreateAppOptions) {
     res.status(404).json({ error: 'API route not found' });
   });
 
-  // Unified production hosting: serve built PWAs under /delivery, /admin, and /
+  // Unified production hosting: serve built PWAs under /delivery, /merchant, /admin, and /
   mountSpaApp(app, '/delivery', path.join(appsRootDir, 'delivery', 'dist'));
+  mountSpaApp(app, '/merchant', path.join(appsRootDir, 'merchant', 'dist'));
   mountSpaApp(app, '/admin', path.join(appsRootDir, 'admin', 'dist'));
   mountSpaApp(app, '/', path.join(appsRootDir, 'customer', 'dist'));
 
@@ -141,6 +171,9 @@ export function createApp(options?: CreateAppOptions) {
       geoService,
       preferencesService,
       promosService,
+      zonesService,
+      notificationsService,
+      walletService,
       ordersService,
       aiService,
     },

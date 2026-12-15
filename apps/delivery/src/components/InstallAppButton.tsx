@@ -143,7 +143,7 @@ export function InstallAppButton({
         <button
           type="button"
           onClick={handleInstallClick}
-          className="w-full py-3 px-4 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 font-extrabold text-xs sm:text-sm transition flex items-center justify-center gap-2"
+          className="w-full py-3 px-4 rounded-xl bg-violet-600/25 hover:bg-violet-600/35 text-violet-200 border border-violet-400/40 font-extrabold text-xs sm:text-sm transition flex items-center justify-center gap-2"
         >
           <Smartphone className="w-4 h-4" />
           <span>
@@ -166,7 +166,7 @@ export function InstallAppButton({
               ? 'تنزيل تطبيق الكابتن للموبايل'
               : 'Install Driver App'
           }
-          className="px-2.5 sm:px-3 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 text-xs font-extrabold flex items-center gap-1.5 transition shrink-0"
+          className="px-2.5 sm:px-3 py-2 rounded-xl bg-violet-600/25 hover:bg-violet-600/35 text-violet-200 border border-violet-400/40 text-xs font-extrabold flex items-center gap-1.5 transition shrink-0"
         >
           <Smartphone className="w-4 h-4 shrink-0" />
           <span className="hidden sm:inline">

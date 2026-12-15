@@ -19,8 +19,12 @@ import type { CartoDb } from '../../core/db/database.js';
 import type { EventBus } from '../../core/events.js';
 import type { ProductRow, StoreRow } from '../catalog/catalog.routes.js';
 import type { GeoService } from '../geo/geo.service.js';
+import type { NotificationsService } from '../notifications/notifications.service.js';
 import type { PreferencesService } from '../preferences/preferences.service.js';
 import type { PromosService } from '../promos/promos.service.js';
+import type { WalletService } from '../wallet/wallet.service.js';
+import type { ZonesService } from '../zones/zones.service.js';
+import type { PaymentMethod } from '@carto/shared';
 
 interface OrderJoinedRow {
   id: string;
@@ -52,7 +56,14 @@ interface OrderJoinedRow {
   delivery_lat: number;
   delivery_lng: number;
   delivery_details_json?: string | null;
-  payment_method: 'cash' | 'card';
+  payment_method: PaymentMethod;
+  tip_amount?: number;
+  surge_multiplier?: number;
+  zone_id?: string | null;
+  zone_name_ar?: string | null;
+  zone_name_en?: string | null;
+  scheduled_for?: string | null;
+  loyalty_points_earned?: number;
   notes: string;
   rejected_driver_ids_json: string;
   dispatch_score_json: string | null;
@@ -76,7 +87,7 @@ interface OrderMessageRow {
 
 const VALID_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   pending: ['assigned', 'cancelled'],
-  assigned: ['accepted', 'pending', 'cancelled'],
+  assigned: ['accepted', 'preparing', 'pending', 'cancelled'],
   accepted: ['preparing', 'picked_up', 'cancelled'],
   preparing: ['picked_up', 'cancelled'],
   picked_up: ['on_the_way', 'delivered', 'cancelled'],
@@ -158,6 +169,13 @@ function mapOrderRow(row: OrderJoinedRow): Order {
     deliveryLng: row.delivery_lng,
     deliveryDetails,
     paymentMethod: row.payment_method,
+    tipAmount: row.tip_amount ?? 0,
+    surgeMultiplier: row.surge_multiplier ?? 1,
+    zoneId: row.zone_id ?? null,
+    zoneNameAr: row.zone_name_ar ?? null,
+    zoneNameEn: row.zone_name_en ?? null,
+    scheduledFor: row.scheduled_for ?? null,
+    loyaltyPointsEarned: row.loyalty_points_earned ?? 0,
     notes: row.notes,
     rejectedDriverIds: JSON.parse(row.rejected_driver_ids_json) as string[],
     dispatchScore: row.dispatch_score_json
@@ -178,7 +196,10 @@ export class OrdersService {
     private readonly geoService: GeoService,
     private readonly preferencesService: PreferencesService,
     private readonly promosService: PromosService,
-    private readonly events: EventBus
+    private readonly events: EventBus,
+    private readonly zonesService?: ZonesService,
+    private readonly walletService?: WalletService,
+    private readonly notificationsService?: NotificationsService
   ) {}
 
   private baseSelectSql(): string {
@@ -188,12 +209,14 @@ export class OrdersService {
         s.name_ar AS store_name_ar, s.name_en AS store_name_en,
         s.lat AS store_lat, s.lng AS store_lng,
         s.address_ar AS store_address_ar, s.address_en AS store_address_en,
+        z.name_ar AS zone_name_ar, z.name_en AS zone_name_en,
         du.name AS driver_name, du.phone AS driver_phone,
         dr.vehicle_type AS driver_vehicle, dr.lat AS driver_lat,
         dr.lng AS driver_lng, dr.rating AS driver_rating
       FROM orders o
       JOIN users cu ON o.customer_id = cu.id
       JOIN stores s ON o.store_id = s.id
+      LEFT JOIN delivery_zones z ON o.zone_id = z.id
       LEFT JOIN users du ON o.driver_id = du.id
       LEFT JOIN drivers dr ON o.driver_id = dr.user_id
     `;
@@ -206,12 +229,35 @@ export class OrdersService {
     return row ? mapOrderRow(row) : null;
   }
 
-  listOrdersForActor(actor: { userId: string; role: UserRole }): Order[] {
+  listOrdersForStore(storeId: string): Order[] {
+    const rows = this.db
+      .prepare(`${this.baseSelectSql()} WHERE o.store_id = ? ORDER BY o.created_at DESC`)
+      .all(storeId) as unknown as OrderJoinedRow[];
+    return rows.map(mapOrderRow);
+  }
+
+  listOrdersForActor(actor: {
+    userId: string;
+    role: UserRole;
+    storeId?: string | null;
+  }): Order[] {
     if (actor.role === 'admin') {
       const rows = this.db
         .prepare(`${this.baseSelectSql()} ORDER BY o.created_at DESC`)
         .all() as unknown as OrderJoinedRow[];
       return rows.map(mapOrderRow);
+    }
+
+    if (actor.role === 'merchant') {
+      const sid =
+        actor.storeId ??
+        (
+          this.db
+            .prepare('SELECT store_id FROM users WHERE id = ?')
+            .get(actor.userId) as { store_id?: string | null } | undefined
+        )?.store_id ??
+        null;
+      return sid ? this.listOrdersForStore(sid) : [];
     }
 
     if (actor.role === 'driver') {
@@ -237,7 +283,9 @@ export class OrdersService {
       deliveryLng: number;
       deliveryDetails?: AddressDetails;
       promoCode?: string;
-      paymentMethod?: 'cash' | 'card';
+      paymentMethod?: PaymentMethod;
+      tipAmount?: number;
+      scheduledFor?: string;
       notes?: string;
       aiAssisted?: boolean;
     }
@@ -286,7 +334,14 @@ export class OrdersService {
     const storeLoc = { lat: store.lat, lng: store.lng };
     const customerLoc = { lat: input.deliveryLat, lng: input.deliveryLng };
     const tripDistanceKm = haversineDistanceKm(storeLoc, customerLoc);
-    const deliveryFee = calculateDeliveryFee(tripDistanceKm, store.delivery_fee_base);
+    const detectedZone = this.zonesService?.detectZone(store.lat, store.lng) ?? null;
+    const baseFee = detectedZone?.baseFeeOverride ?? store.delivery_fee_base;
+    const surgeMultiplier = detectedZone?.surgeMultiplier ?? 1;
+    const deliveryFee = Math.round(
+      calculateDeliveryFee(tripDistanceKm, baseFee) * surgeMultiplier
+    );
+    const tipAmount = Math.max(0, Math.min(200, Math.round((input.tipAmount ?? 0) * 100) / 100));
+    const paymentMethod: PaymentMethod = input.paymentMethod ?? 'cash';
 
     let appliedPromo: string | null = null;
     let discountAmount = 0;
@@ -305,9 +360,15 @@ export class OrdersService {
 
     const total = Math.max(
       0,
-      Math.round((subtotal + deliveryFee - discountAmount) * 100) / 100
+      Math.round((subtotal + deliveryFee + tipAmount - discountAmount) * 100) / 100
     );
     const heavyOrder = totalWeight > 5;
+
+    const id = `ORD-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+
+    if (paymentMethod === 'wallet' && this.walletService && total > 0) {
+      this.walletService.debitForOrder(customerId, total, id);
+    }
 
     const candidates = this.geoService.findNearestDrivers(storeLoc, customerLoc, {
       heavyOrder,
@@ -341,7 +402,6 @@ export class OrdersService {
         }
       : null;
 
-    const id = `ORD-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
     const now = new Date().toISOString();
 
     const timeline: OrderTimelineEvent[] = [
@@ -367,9 +427,10 @@ export class OrdersService {
           id, customer_id, store_id, driver_id, status, items_json,
           subtotal, delivery_fee, promo_code, discount_amount, total,
           delivery_address, delivery_lat, delivery_lng, delivery_details_json,
-          payment_method, notes, rejected_driver_ids_json, dispatch_score_json,
+          payment_method, tip_amount, surge_multiplier, zone_id, scheduled_for,
+          notes, rejected_driver_ids_json, dispatch_score_json,
           timeline_json, ai_assisted, eta_minutes, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?)
       `)
       .run(
         id,
@@ -387,7 +448,11 @@ export class OrdersService {
         input.deliveryLat,
         input.deliveryLng,
         input.deliveryDetails ? JSON.stringify(input.deliveryDetails) : null,
-        input.paymentMethod ?? 'cash',
+        paymentMethod,
+        tipAmount,
+        surgeMultiplier,
+        detectedZone?.id ?? null,
+        input.scheduledFor?.trim() || null,
         input.notes ?? '',
         dispatchScore ? JSON.stringify(dispatchScore) : null,
         JSON.stringify(timeline),
@@ -416,7 +481,27 @@ export class OrdersService {
         driverId: chosen.driverId,
         previousDriverId: null,
       });
+      this.notificationsService?.notify(chosen.driverId, {
+        titleAr: 'طلب توصيل جديد قريب منك 🛵',
+        titleEn: 'New Delivery Offer 🛵',
+        bodyAr: `طلب ${created.id} من ${created.storeNameAr} (${created.total} ج.م)`,
+        bodyEn: `Order ${created.id} from ${created.storeNameEn} (${created.total} EGP)`,
+        kind: 'order',
+        orderId: created.id,
+      });
     }
+    this.notificationsService?.notify(customerId, {
+      titleAr: 'تم استلام طلبك ✅',
+      titleEn: 'Order Confirmed ✅',
+      bodyAr: chosen
+        ? `تم ترشيح ${chosen.name} لطلبك ${created.id}.`
+        : `طلبك ${created.id} قيد البحث عن أقرب كابتن.`,
+      bodyEn: chosen
+        ? `Matched ${chosen.name} to your order ${created.id}.`
+        : `Order ${created.id} is finding a nearby rider.`,
+      kind: 'order',
+      orderId: created.id,
+    });
     return created;
   }
 
@@ -425,17 +510,22 @@ export class OrdersService {
     if (!order) {
       throw new Error('Order not found');
     }
-    if (order.driverId !== driverId || order.status !== 'assigned') {
+    if (
+      order.driverId !== driverId ||
+      !['assigned', 'preparing'].includes(order.status)
+    ) {
       throw new Error('Order is not currently assigned to this driver');
     }
 
     const now = new Date().toISOString();
 
     if (accept) {
+      const nextStatus: OrderStatus =
+        order.status === 'preparing' ? 'preparing' : 'accepted';
       const nextTimeline = [
         ...order.timeline,
         {
-          status: 'accepted' as OrderStatus,
+          status: nextStatus,
           timestamp: now,
           noteAr: `${order.driverName ?? 'الدليفري'} قبل الطلب ويتجه للمتجر`,
           noteEn: `${order.driverName ?? 'Driver'} accepted and is heading to store`,
@@ -443,9 +533,9 @@ export class OrdersService {
       ];
       this.db
         .prepare(
-          "UPDATE orders SET status = 'accepted', timeline_json = ?, updated_at = ? WHERE id = ?"
+          'UPDATE orders SET status = ?, timeline_json = ?, updated_at = ? WHERE id = ?'
         )
-        .run(JSON.stringify(nextTimeline), now, orderId);
+        .run(nextStatus, JSON.stringify(nextTimeline), now, orderId);
       this.geoService.updateDriverDuty(driverId, { isAvailable: false });
 
       const updated = this.getOrderById(orderId)!;
@@ -551,7 +641,7 @@ export class OrdersService {
 
   updateOrderStatus(
     orderId: string,
-    actor: { userId: string; role: UserRole },
+    actor: { userId: string; role: UserRole; storeId?: string | null },
     nextStatus: OrderStatus
   ): Order {
     const order = this.getOrderById(orderId);
@@ -566,6 +656,20 @@ export class OrdersService {
     } else if (actor.role === 'driver') {
       if (order.driverId !== actor.userId) {
         throw new Error('Order is not assigned to this driver');
+      }
+    } else if (actor.role === 'merchant') {
+      const storeId =
+        actor.storeId ??
+        (
+          this.db
+            .prepare('SELECT store_id FROM users WHERE id = ?')
+            .get(actor.userId) as { store_id?: string | null } | undefined
+        )?.store_id;
+      if (storeId !== order.storeId) {
+        throw new Error('Order does not belong to this merchant store');
+      }
+      if (!['preparing', 'cancelled'].includes(nextStatus)) {
+        throw new Error('Merchants can mark orders as preparing or cancelled');
       }
     }
 
@@ -590,25 +694,48 @@ export class OrdersService {
       .prepare('UPDATE orders SET status = ?, timeline_json = ?, updated_at = ? WHERE id = ?')
       .run(nextStatus, JSON.stringify(nextTimeline), now, orderId);
 
-    if (nextStatus === 'delivered' && order.driverId) {
+    if (nextStatus === 'delivered') {
+      const earnedPoints = Math.max(5, Math.floor(order.total / 10));
       this.db
-        .prepare(`
-          UPDATE drivers
-          SET is_available = 1,
-              completed_trips = completed_trips + 1,
-              total_earnings = total_earnings + ?,
-              updated_at = ?
-          WHERE user_id = ?
-        `)
-        .run(order.deliveryFee, now, order.driverId);
+        .prepare('UPDATE orders SET loyalty_points_earned = ? WHERE id = ?')
+        .run(earnedPoints, orderId);
+      this.walletService?.awardLoyaltyPoints(order.customerId, earnedPoints, orderId);
 
-      const driverProfile = this.geoService.getDriverProfile(order.driverId);
-      if (driverProfile) {
-        this.events.emit('driver:status', { driver: driverProfile });
+      if (order.driverId) {
+        const driverCredit = order.deliveryFee + (order.tipAmount ?? 0);
+        this.db
+          .prepare(`
+            UPDATE drivers
+            SET is_available = 1,
+                completed_trips = completed_trips + 1,
+                total_earnings = total_earnings + ?,
+                updated_at = ?
+            WHERE user_id = ?
+          `)
+          .run(driverCredit, now, order.driverId);
+
+        const driverProfile = this.geoService.getDriverProfile(order.driverId);
+        if (driverProfile) {
+          this.events.emit('driver:status', { driver: driverProfile });
+        }
       }
-    } else if (nextStatus === 'cancelled' && order.driverId) {
-      this.geoService.updateDriverDuty(order.driverId, { isAvailable: true });
+    } else if (nextStatus === 'cancelled') {
+      if (order.driverId) {
+        this.geoService.updateDriverDuty(order.driverId, { isAvailable: true });
+      }
+      if (order.paymentMethod === 'wallet' && this.walletService && order.total > 0) {
+        this.walletService.refundForOrder(order.customerId, order.total, orderId);
+      }
     }
+
+    this.notificationsService?.notify(order.customerId, {
+      titleAr: `تحديث حالة الطلب ${order.id}`,
+      titleEn: `Order ${order.id} Update`,
+      bodyAr: note.ar,
+      bodyEn: note.en,
+      kind: 'order',
+      orderId: order.id,
+    });
 
     const updated = this.getOrderById(orderId)!;
     this.events.emit('order:updated', { order: updated });

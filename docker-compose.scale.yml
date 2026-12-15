@@ -1,0 +1,41 @@
+version: '3.9'
+
+services:
+  postgres:
+    image: postgis/postgis:16-3.4
+    environment:
+      POSTGRES_DB: carto
+      POSTGRES_USER: carto
+      POSTGRES_PASSWORD: carto_scale_secret
+    ports:
+      - '5432:5432'
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./infra/postgres/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - '6379:6379'
+
+  carto-server:
+    build: .
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      DB_PATH: /app/data/carto.db
+      REDIS_URL: redis://redis:6379
+      DATABASE_URL: postgres://carto:carto_scale_secret@postgres:5432/carto
+      JWT_SECRET: ${JWT_SECRET:-carto-scale-jwt-secret}
+      AI_PROVIDER: ${AI_PROVIDER:-local}
+    ports:
+      - '4000:4000'
+    depends_on:
+      - postgres
+      - redis
+    volumes:
+      - cartodata:/app/data
+
+volumes:
+  pgdata:
+  cartodata:

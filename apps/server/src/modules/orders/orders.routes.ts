@@ -29,7 +29,9 @@ const createOrderSchema = z.object({
     })
     .optional(),
   promoCode: z.string().max(24).optional(),
-  paymentMethod: z.enum(['cash', 'card']).default('cash'),
+  paymentMethod: z.enum(['cash', 'card', 'wallet']).default('cash'),
+  tipAmount: z.number().min(0).max(200).default(0),
+  scheduledFor: z.string().max(60).optional(),
   notes: z.string().max(300).optional(),
   aiAssisted: z.boolean().optional(),
 });
@@ -92,6 +94,7 @@ export function createOrdersRouter(ordersService: OrdersService): Router {
     const orders = ordersService.listOrdersForActor({
       userId: req.auth!.userId,
       role: req.auth!.role,
+      storeId: req.auth!.storeId ?? null,
     });
     res.json({ orders });
   });
@@ -103,11 +106,12 @@ export function createOrdersRouter(ordersService: OrdersService): Router {
       return;
     }
 
-    const { userId, role } = req.auth!;
+    const { userId, role, storeId } = req.auth!;
     if (
       role !== 'admin' &&
       order.customerId !== userId &&
-      order.driverId !== userId
+      order.driverId !== userId &&
+      !(role === 'merchant' && storeId === order.storeId)
     ) {
       res.status(403).json({ error: 'Access denied to this order' });
       return;
@@ -153,7 +157,11 @@ export function createOrdersRouter(ordersService: OrdersService): Router {
       try {
         const order = ordersService.updateOrderStatus(
           String(req.params.id),
-          { userId: req.auth!.userId, role: req.auth!.role },
+          {
+            userId: req.auth!.userId,
+            role: req.auth!.role,
+            storeId: req.auth!.storeId ?? null,
+          },
           parsed.data.status
         );
         res.json({ order });

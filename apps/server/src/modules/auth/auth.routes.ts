@@ -43,6 +43,7 @@ interface UserRow {
   phone: string;
   role: UserRole;
   lang: 'ar' | 'en';
+  store_id?: string | null;
   created_at: string;
   last_lat?: number | null;
   last_lng?: number | null;
@@ -57,6 +58,7 @@ function toUserProfile(row: UserRow): UserProfile {
     phone: row.phone,
     role: row.role,
     lang: row.lang,
+    storeId: row.store_id ?? null,
     createdAt: row.created_at,
     lastLat: row.last_lat ?? null,
     lastLng: row.last_lng ?? null,
@@ -130,6 +132,7 @@ export function createAuthRouter(db: CartoDb): Router {
       email: user.email,
       role: user.role,
       name: user.name,
+      storeId: user.storeId ?? null,
     });
 
     res.status(201).json({ token, user });
@@ -158,6 +161,7 @@ export function createAuthRouter(db: CartoDb): Router {
       email: user.email,
       role: user.role,
       name: user.name,
+      storeId: user.storeId ?? null,
     });
 
     res.json({ token, user });

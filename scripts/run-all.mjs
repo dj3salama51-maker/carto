@@ -22,6 +22,7 @@ if (mode === 'build:shared') {
   runWorkspace('@carto/server', 'build');
   runWorkspace('@carto/customer', 'build');
   runWorkspace('@carto/delivery', 'build');
+  runWorkspace('@carto/merchant', 'build');
   runWorkspace('@carto/admin', 'build');
   console.log('\n>>> All Carto workspaces built successfully.');
 } else if (mode === 'test') {

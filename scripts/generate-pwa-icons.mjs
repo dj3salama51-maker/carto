@@ -26,18 +26,18 @@ function encodePngRgba(width, height, rgba) {
   const raw = Buffer.alloc((width * 4 + 1) * height);
   for (let y = 0; y < height; y++) {
     const rowStart = y * (width * 4 + 1);
-    raw[rowStart] = 0; // filter type None
+    raw[rowStart] = 0;
     rgba.copy(raw, rowStart + 1, y * width * 4, (y + 1) * width * 4);
   }
 
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
   ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 6; // color type RGBA
-  ihdr[10] = 0; // compression
-  ihdr[11] = 0; // filter
-  ihdr[12] = 0; // interlace
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
 
   const idat = zlib.deflateSync(raw, { level: 9 });
   return Buffer.concat([
@@ -74,9 +74,7 @@ function blendPixel(buf, idx, fg, alpha) {
 function sdfRoundedRect(px, py, cx, cy, halfW, halfH, r) {
   const qx = Math.abs(px - cx) - halfW + r;
   const qy = Math.abs(py - cy) - halfH + r;
-  const ox = Math.max(qx, 0);
-  const oy = Math.max(qy, 0);
-  return Math.hypot(ox, oy) + Math.min(Math.max(qx, qy), 0) - r;
+  return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - r;
 }
 
 function distToSegment(px, py, ax, ay, bx, by) {
@@ -110,29 +108,28 @@ function sdfPolygon(px, py, pts) {
   return pointInPolygon(px, py, pts) ? -minDist : minDist;
 }
 
+/**
+ * Renders the unified Carto brand identity (#111834 Midnight Navy + #7C3AED Royal Purple)
+ * with GPS Teardrop Pin silhouette + app-specific inner emblem.
+ */
 function renderIcon(size, variant) {
   const buf = Buffer.alloc(size * size * 4);
   const s = size;
-  const aa = 1.4 / s; // anti-aliasing radius in normalized 0..1 coordinates
+  const aa = 1.4 / s;
 
-  const themes = {
-    customer: {
-      c1: [15, 118, 110], // #0F766E
-      c2: [16, 185, 129], // #10B981
-      accent: [255, 255, 255],
-    },
-    delivery: {
-      c1: [15, 23, 42], // #0F172A
-      c2: [30, 41, 59], // #1E293B
-      accent: [16, 185, 129], // #10B981
-    },
-    admin: {
-      c1: [49, 46, 129], // #312E81
-      c2: [79, 70, 229], // #4F46E5
-      accent: [165, 180, 252], // #A5B4FC
-    },
+  const NAVY = [17, 24, 52]; // #111834
+  const DEEP_INDIGO = [30, 27, 75]; // #1E1B4B
+  const PURPLE = [124, 58, 237]; // #7C3AED
+  const VIOLET_LIGHT = [167, 139, 250]; // #A78BFA
+  const WHITE = [255, 255, 255];
+
+  const accents = {
+    customer: VIOLET_LIGHT,
+    delivery: [16, 185, 129], // emerald online accent
+    merchant: [245, 158, 11], // warm amber partner accent
+    admin: [129, 140, 248], // indigo admin accent
   };
-  const theme = themes[variant];
+  const accent = accents[variant];
 
   for (let y = 0; y < s; y++) {
     const ny = (y + 0.5) / s;
@@ -140,83 +137,102 @@ function renderIcon(size, variant) {
       const nx = (x + 0.5) / s;
       const idx = (y * s + x) * 4;
 
-      // Outer rounded square background
-      const bgDist = sdfRoundedRect(nx, ny, 0.5, 0.5, 0.46, 0.46, 0.19);
+      const bgDist = sdfRoundedRect(nx, ny, 0.5, 0.5, 0.46, 0.46, 0.2);
       const bgAlpha = clamp01(0.5 - bgDist / aa);
       if (bgAlpha <= 0) continue;
 
-      const gradT = (nx * 0.65 + ny * 0.85) / 1.5;
-      const baseRgb = lerpColor(theme.c1, theme.c2, gradT);
+      const gradT = (nx * 0.6 + ny * 0.8) / 1.4;
+      const baseRgb = lerpColor(NAVY, DEEP_INDIGO, gradT);
 
       buf[idx] = Math.round(baseRgb[0]);
       buf[idx + 1] = Math.round(baseRgb[1]);
       buf[idx + 2] = Math.round(baseRgb[2]);
       buf[idx + 3] = Math.round(255 * bgAlpha);
 
-      // Subtle inner sheen ring
-      const borderDist = Math.abs(bgDist + 0.018) - 0.008;
+      // Brand ring accent
+      const borderDist = Math.abs(bgDist + 0.02) - 0.009;
       if (borderDist < aa) {
-        blendPixel(buf, idx, theme.accent, clamp01(0.5 - borderDist / aa) * 0.25 * bgAlpha);
+        blendPixel(buf, idx, accent, clamp01(0.5 - borderDist / aa) * 0.72 * bgAlpha);
+      }
+
+      // Outer GPS Teardrop Pin shape
+      const headDist = Math.hypot(nx - 0.5, ny - 0.40) - 0.25;
+      const tipTriDist = sdfPolygon(nx, ny, [
+        [0.265, 0.47],
+        [0.735, 0.47],
+        [0.5, 0.85],
+      ]);
+      const pinDist = Math.min(headDist, tipTriDist);
+      if (pinDist < aa) {
+        const pinColor = nx >= 0.5 ? PURPLE : WHITE;
+        blendPixel(buf, idx, pinColor, clamp01(0.5 - pinDist / aa) * bgAlpha);
+      }
+
+      // Inner dark pin circle cutout
+      const innerDist = Math.hypot(nx - 0.5, ny - 0.40) - 0.165;
+      if (innerDist < aa) {
+        blendPixel(buf, idx, NAVY, clamp01(0.5 - innerDist / aa) * bgAlpha);
       }
 
       if (variant === 'customer') {
-        // White shopping bag body
-        const bagDist = sdfRoundedRect(nx, ny, 0.5, 0.57, 0.22, 0.19, 0.045);
-        const bagAlpha = clamp01(0.5 - bagDist / aa);
-        blendPixel(buf, idx, [255, 255, 255], bagAlpha * bgAlpha);
-
-        // Bag handle arc above the body
-        const hDist = Math.hypot(nx - 0.5, (ny - 0.38) * 0.95);
-        const handleStroke = Math.abs(hDist - 0.115) - 0.022;
-        if (ny <= 0.42 && handleStroke < aa) {
-          blendPixel(buf, idx, [255, 255, 255], clamp01(0.5 - handleStroke / aa) * bgAlpha);
+        // Speed streaks + fast Cart
+        for (const [sy, sx1, sx2] of [
+          [0.35, 0.21, 0.34],
+          [0.40, 0.18, 0.33],
+          [0.45, 0.22, 0.34],
+        ]) {
+          const ld = distToSegment(nx, ny, sx1, sy, sx2, sy) - 0.011;
+          if (ld < aa) blendPixel(buf, idx, WHITE, clamp01(0.5 - ld / aa) * bgAlpha);
         }
-
-        // Teal Location/Spark dot inside bag
-        const pinDist = Math.hypot(nx - 0.5, ny - 0.57) - 0.065;
-        if (pinDist < aa) {
-          blendPixel(buf, idx, [15, 118, 110], clamp01(0.5 - pinDist / aa) * bgAlpha);
+        const basketDist = sdfPolygon(nx, ny, [
+          [0.39, 0.35],
+          [0.61, 0.35],
+          [0.57, 0.46],
+          [0.42, 0.46],
+        ]);
+        if (basketDist < aa) {
+          blendPixel(buf, idx, WHITE, clamp01(0.5 - basketDist / aa) * bgAlpha);
+        }
+        for (const wx of [0.43, 0.56]) {
+          const wd = Math.hypot(nx - wx, ny - 0.51) - 0.026;
+          if (wd < aa) blendPixel(buf, idx, PURPLE, clamp01(0.5 - wd / aa) * bgAlpha);
         }
       } else if (variant === 'delivery') {
-        // Emerald circular badge ring
-        const ringDist = Math.abs(Math.hypot(nx - 0.5, ny - 0.5) - 0.29) - 0.024;
-        if (ringDist < aa) {
-          blendPixel(buf, idx, [16, 185, 129], clamp01(0.5 - ringDist / aa) * bgAlpha);
-        }
-
-        // Crisp white navigation / dispatch arrow pointing up-right
-        const arrowPts = [
-          [0.5, 0.26],
-          [0.69, 0.69],
-          [0.5, 0.59],
-          [0.31, 0.69],
-        ];
-        const arrowDist = sdfPolygon(nx, ny, arrowPts);
+        const arrowDist = sdfPolygon(nx, ny, [
+          [0.5, 0.27],
+          [0.62, 0.52],
+          [0.5, 0.46],
+          [0.38, 0.52],
+        ]);
         if (arrowDist < aa) {
-          blendPixel(buf, idx, [255, 255, 255], clamp01(0.5 - arrowDist / aa) * bgAlpha);
+          blendPixel(buf, idx, accent, clamp01(0.5 - arrowDist / aa) * bgAlpha);
         }
+      } else if (variant === 'merchant') {
+        const roofDist = sdfPolygon(nx, ny, [
+          [0.37, 0.38],
+          [0.41, 0.31],
+          [0.59, 0.31],
+          [0.63, 0.38],
+        ]);
+        if (roofDist < aa) blendPixel(buf, idx, accent, clamp01(0.5 - roofDist / aa) * bgAlpha);
+        const bodyDist = sdfRoundedRect(nx, ny, 0.5, 0.45, 0.10, 0.055, 0.015);
+        if (bodyDist < aa) blendPixel(buf, idx, WHITE, clamp01(0.5 - bodyDist / aa) * bgAlpha);
       } else if (variant === 'admin') {
-        // White shield emblem
-        const shieldPts = [
-          [0.5, 0.23],
-          [0.72, 0.32],
-          [0.70, 0.56],
-          [0.5, 0.77],
-          [0.30, 0.56],
-          [0.28, 0.32],
-        ];
-        const shieldDist = sdfPolygon(nx, ny, shieldPts);
+        const shieldDist = sdfPolygon(nx, ny, [
+          [0.5, 0.28],
+          [0.60, 0.33],
+          [0.59, 0.44],
+          [0.5, 0.53],
+          [0.41, 0.44],
+          [0.40, 0.33],
+        ]);
         if (shieldDist < aa) {
-          blendPixel(buf, idx, [255, 255, 255], clamp01(0.5 - shieldDist / aa) * bgAlpha);
+          blendPixel(buf, idx, WHITE, clamp01(0.5 - shieldDist / aa) * bgAlpha);
         }
-
-        // Indigo checkmark inside shield
-        const d1 = distToSegment(nx, ny, 0.40, 0.51, 0.48, 0.59) - 0.025;
-        const d2 = distToSegment(nx, ny, 0.48, 0.59, 0.61, 0.42) - 0.025;
-        const checkDist = Math.min(d1, d2);
-        if (checkDist < aa) {
-          blendPixel(buf, idx, [67, 56, 202], clamp01(0.5 - checkDist / aa) * bgAlpha);
-        }
+        const c1 = distToSegment(nx, ny, 0.45, 0.41, 0.49, 0.45) - 0.016;
+        const c2 = distToSegment(nx, ny, 0.49, 0.45, 0.56, 0.36) - 0.016;
+        const chk = Math.min(c1, c2);
+        if (chk < aa) blendPixel(buf, idx, PURPLE, clamp01(0.5 - chk / aa) * bgAlpha);
       }
     }
   }
@@ -227,6 +243,7 @@ function renderIcon(size, variant) {
 const targets = [
   { app: 'customer', dir: 'apps/customer/public' },
   { app: 'delivery', dir: 'apps/delivery/public' },
+  { app: 'merchant', dir: 'apps/merchant/public' },
   { app: 'admin', dir: 'apps/admin/public' },
 ];
 

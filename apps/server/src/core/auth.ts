@@ -9,6 +9,7 @@ export interface AuthTokenPayload {
   email: string;
   role: UserRole;
   name: string;
+  storeId?: string | null;
 }
 
 export interface AuthenticatedRequest extends Request {

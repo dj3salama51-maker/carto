@@ -2,11 +2,13 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { io } from 'socket.io-client';
 import {
   Activity,
+  BarChart3,
   Bot,
   CheckCircle2,
   Compass,
   Cpu,
   Edit3,
+  ExternalLink,
   Eye,
   Languages,
   Layers,
@@ -27,15 +29,20 @@ import {
   Tag,
   Trash2,
   Truck,
+  Wallet,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   DEFAULT_CAIRO_CENTER,
   ORDER_STATUS_LABELS,
   STORE_CATEGORY_LABELS,
   VEHICLE_LABELS,
+  type DeliveryZone,
   type DriverMatchCandidate,
+  type DriverPayout,
   type DriverProfile,
+  type ExecutiveAnalytics,
   type GeocodeResult,
   type LanguageCode,
   type Order,
@@ -58,6 +65,8 @@ type AdminTab =
   | 'stores'
   | 'products'
   | 'drivers'
+  | 'zones'
+  | 'analytics'
   | 'promos'
   | 'architecture';
 
@@ -87,6 +96,18 @@ export default function App() {
   const [stores, setStores] = useState<Store[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [promos, setPromos] = useState<PromoCode[]>([]);
+  const [zones, setZones] = useState<DeliveryZone[]>([]);
+  const [analytics, setAnalytics] = useState<ExecutiveAnalytics | null>(null);
+  const [payouts, setPayouts] = useState<DriverPayout[]>([]);
+  const [newZone, setNewZone] = useState({
+    nameAr: '',
+    nameEn: '',
+    city: 'Cairo',
+    centerLat: DEFAULT_CAIRO_CENTER.lat,
+    centerLng: DEFAULT_CAIRO_CENTER.lng,
+    radiusKm: 4,
+    surgeMultiplier: 1.0,
+  });
   const [eventLogs, setEventLogs] = useState<LiveEventLog[]>([]);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -206,6 +227,9 @@ export default function App() {
         storesRes,
         productsRes,
         promosRes,
+        zonesRes,
+        analyticsRes,
+        payoutsRes,
       ] = await Promise.all([
         apiRequest<{ user: UserProfile }>('/api/auth/me', {}, token),
         apiRequest<{ metrics: SystemMetrics }>('/api/admin/metrics', {}, token),
@@ -214,6 +238,17 @@ export default function App() {
         apiRequest<{ stores: Store[] }>('/api/stores', {}, token),
         apiRequest<{ products: Product[] }>('/api/admin/products', {}, token),
         apiRequest<{ promos: PromoCode[] }>('/api/promos?all=true', {}, token),
+        apiRequest<{ zones: DeliveryZone[] }>('/api/zones', {}, token).catch(() => ({
+          zones: [],
+        })),
+        apiRequest<{ analytics: ExecutiveAnalytics }>(
+          '/api/admin/analytics',
+          {},
+          token
+        ).catch(() => ({ analytics: null })),
+        apiRequest<{ payouts: DriverPayout[] }>('/api/admin/payouts', {}, token).catch(
+          () => ({ payouts: [] })
+        ),
       ]);
       setAdminUser(meRes.user);
       setMetrics(metricsRes.metrics);
@@ -222,6 +257,9 @@ export default function App() {
       setStores(storesRes.stores);
       setProducts(productsRes.products);
       setPromos(promosRes.promos);
+      setZones(zonesRes.zones);
+      if (analyticsRes.analytics) setAnalytics(analyticsRes.analytics);
+      setPayouts(payoutsRes.payouts);
     } catch {
       localStorage.removeItem('carto_admin_token');
       setToken(null);
@@ -293,6 +331,11 @@ export default function App() {
       pushEvent(
         `🛵 ${updated.name} is ${updated.isOnline ? 'Online' : 'Offline'}`
       );
+    });
+
+    socket.on('payout:updated', (payout: DriverPayout) => {
+      setPayouts((prev) => [payout, ...prev.filter((p) => p.id !== payout.id)]);
+      pushEvent(`💸 Payout ${payout.id}: ${payout.status}`);
     });
 
     return () => {
@@ -832,6 +875,81 @@ export default function App() {
     }
   };
 
+  const handleCreateZone = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token) return;
+    try {
+      const res = await apiRequest<{ zone: DeliveryZone }>(
+        '/api/admin/zones',
+        { method: 'POST', body: JSON.stringify(newZone) },
+        token
+      );
+      setZones((prev) => [...prev, res.zone]);
+      setNewZone({
+        nameAr: '',
+        nameEn: '',
+        city: 'Cairo',
+        centerLat: DEFAULT_CAIRO_CENTER.lat,
+        centerLng: DEFAULT_CAIRO_CENTER.lng,
+        radiusKm: 4,
+        surgeMultiplier: 1.0,
+      });
+      showToast(lang === 'ar' ? 'تمت إضافة المنطقة بنجاح!' : 'Delivery zone created!');
+    } catch (err) {
+      showToast((err as Error).message);
+    }
+  };
+
+  const handleUpdateZone = async (
+    zoneId: string,
+    patch: Partial<{ surgeMultiplier: number; isActive: boolean }>
+  ) => {
+    if (!token) return;
+    try {
+      const res = await apiRequest<{ zone: DeliveryZone }>(
+        `/api/admin/zones/${zoneId}`,
+        { method: 'PUT', body: JSON.stringify(patch) },
+        token
+      );
+      setZones((prev) => prev.map((z) => (z.id === zoneId ? res.zone : z)));
+      showToast(lang === 'ar' ? 'تم تحديث المنطقة وتسعير الذروة!' : 'Zone updated!');
+    } catch (err) {
+      showToast((err as Error).message);
+    }
+  };
+
+  const handleDeleteZone = async (zoneId: string) => {
+    if (!token) return;
+    try {
+      await apiRequest(`/api/admin/zones/${zoneId}`, { method: 'DELETE' }, token);
+      setZones((prev) => prev.filter((z) => z.id !== zoneId));
+      showToast(lang === 'ar' ? 'تم حذف المنطقة' : 'Zone deleted');
+    } catch (err) {
+      showToast((err as Error).message);
+    }
+  };
+
+  const handlePayoutStatus = async (
+    payoutId: string,
+    status: DriverPayout['status']
+  ) => {
+    if (!token) return;
+    try {
+      const res = await apiRequest<{ payout: DriverPayout }>(
+        `/api/admin/payouts/${payoutId}`,
+        { method: 'PATCH', body: JSON.stringify({ status }) },
+        token
+      );
+      setPayouts((prev) => prev.map((p) => (p.id === payoutId ? res.payout : p)));
+      loadAll();
+      showToast(
+        lang === 'ar' ? `تم تحديث حالة السحب إلى ${status}` : `Payout marked ${status}`
+      );
+    } catch (err) {
+      showToast((err as Error).message);
+    }
+  };
+
   const handleCreatePromo = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!token) return;
@@ -952,16 +1070,18 @@ export default function App() {
 
   if (!token || !adminUser) {
     return (
-      <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-4">
-        <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-8 space-y-5 shadow-2xl">
+      <div className="min-h-screen bg-[#111834] text-white flex items-center justify-center p-4">
+        <div className="w-full max-w-md bg-slate-900/95 border border-violet-500/25 rounded-3xl p-8 space-y-5 shadow-2xl">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
-              <div className="w-11 h-11 rounded-2xl bg-indigo-500 flex items-center justify-center">
-                <ShieldCheck className="w-6 h-6" />
-              </div>
+              <img
+                src={`${import.meta.env.BASE_URL}logo.webp`}
+                alt="Carto Operations"
+                className="w-12 h-12 rounded-2xl bg-white p-1 object-contain shadow-lg"
+              />
               <div>
                 <h1 className="font-extrabold text-xl">Carto Operations</h1>
-                <p className="text-xs text-slate-400">
+                <p className="text-xs text-violet-300">
                   {lang === 'ar' ? 'غرفة عمليات السيرفر والأسطول' : 'Server & Fleet Control Room'}
                 </p>
               </div>
@@ -1019,18 +1139,20 @@ export default function App() {
         </div>
       )}
 
-      <header className="bg-slate-950 text-white px-6 py-3.5 border-b border-slate-800">
+      <header className="bg-[#111834] text-white px-6 py-3.5 border-b border-violet-500/25">
         <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-indigo-500 flex items-center justify-center shadow">
-              <ShieldCheck className="w-5 h-5" />
-            </div>
+            <img
+              src={`${import.meta.env.BASE_URL}logo.webp`}
+              alt="Carto"
+              className="w-10 h-10 rounded-xl bg-white p-0.5 object-contain shadow"
+            />
             <div>
               <h1 className="font-extrabold text-base">
                 Carto Operations Control Room
               </h1>
-              <p className="text-[11px] text-slate-400">
-                Real-time Socket.IO Telemetry • AI Provider:{' '}
+              <p className="text-[11px] text-violet-300">
+                Phase 4 Enterprise Scale • AI:{' '}
                 <span className="text-emerald-400 font-bold">
                   {metrics?.aiProvider ?? 'local'}
                 </span>
@@ -1038,7 +1160,16 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              href="/merchant/"
+              target="_blank"
+              rel="noreferrer"
+              className="px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-400/40 text-xs font-extrabold flex items-center gap-1.5"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              {lang === 'ar' ? 'بوابة المتاجر' : 'Merchant Portal'}
+            </a>
             <InstallAppButton lang={lang} variant="header" />
             <button
               onClick={loadAll}
@@ -1077,6 +1208,8 @@ export default function App() {
               { id: 'stores', labelAr: `المتاجر (${stores.length})`, labelEn: `Stores (${stores.length})`, icon: StoreIcon },
               { id: 'products', labelAr: `الأصناف (${products.length})`, labelEn: `Products (${products.length})`, icon: ShoppingBag },
               { id: 'drivers', labelAr: `الدليفري (${drivers.length})`, labelEn: `Drivers (${drivers.length})`, icon: Truck },
+              { id: 'zones', labelAr: `المناطق والذروة (${zones.length})`, labelEn: `Zones & Surge (${zones.length})`, icon: Zap },
+              { id: 'analytics', labelAr: 'التحليلات والمدفوعات', labelEn: 'Analytics & Payouts', icon: BarChart3 },
               { id: 'promos', labelAr: 'أكواد الخصم', labelEn: 'Promo Codes', icon: Tag },
               { id: 'architecture', labelAr: 'البروتوكول والتوسع', labelEn: 'Protocol & Scale', icon: Layers },
             ] as const
@@ -1760,6 +1893,305 @@ export default function App() {
                   {lang === 'ar' ? 'حفظ الكود' : 'Save Promo'}
                 </button>
               </form>
+            </div>
+          </div>
+        )}
+
+        {/* ZONES & SURGE PRICING TAB */}
+        {tab === 'zones' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {zones.map((z) => (
+                <div
+                  key={z.id}
+                  className="bg-white rounded-3xl border border-slate-200 p-4 shadow-sm space-y-3"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="font-extrabold text-sm text-slate-900">
+                        {lang === 'ar' ? z.nameAr : z.nameEn}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {z.city} • {lang === 'ar' ? 'نطاق' : 'Radius'} {z.radiusKm} km
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => handleUpdateZone(z.id, { isActive: !z.isActive })}
+                      className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold ${
+                        z.isActive
+                          ? 'bg-emerald-100 text-emerald-700'
+                          : 'bg-slate-100 text-slate-500'
+                      }`}
+                    >
+                      {z.isActive ? 'Active' : 'Paused'}
+                    </button>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-bold text-slate-600 flex items-center gap-1">
+                      <Zap className="w-3.5 h-3.5 text-amber-500" />
+                      {lang === 'ar' ? 'مضاعف الذروة:' : 'Surge Multiplier:'}{' '}
+                      <span className="text-violet-700 font-extrabold">{z.surgeMultiplier}x</span>
+                    </div>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {[1.0, 1.15, 1.25, 1.5].map((m) => (
+                        <button
+                          key={m}
+                          onClick={() => handleUpdateZone(z.id, { surgeMultiplier: m })}
+                          className={`py-1.5 rounded-xl text-[11px] font-extrabold border ${
+                            z.surgeMultiplier === m
+                              ? 'bg-[#111834] text-white border-[#111834]'
+                              : 'bg-slate-50 text-slate-700 border-slate-200'
+                          }`}
+                        >
+                          {m}x
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end pt-1 border-t border-slate-100">
+                    <button
+                      onClick={() => handleDeleteZone(z.id)}
+                      className="text-rose-600 hover:underline text-[11px] font-bold flex items-center gap-1"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      {lang === 'ar' ? 'حذف' : 'Delete'}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="lg:col-span-5 bg-white rounded-3xl border border-slate-200 p-5 shadow-sm space-y-3">
+              <h3 className="font-extrabold text-base text-slate-900">
+                {lang === 'ar' ? 'إضافة منطقة تغطية جديدة' : 'Add New Coverage Zone'}
+              </h3>
+              <form onSubmit={handleCreateZone} className="space-y-2.5 text-xs">
+                <input
+                  required
+                  placeholder={lang === 'ar' ? 'اسم المنطقة بالعربية' : 'Zone Name (AR)'}
+                  value={newZone.nameAr}
+                  onChange={(e) => setNewZone({ ...newZone, nameAr: e.target.value })}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200"
+                />
+                <input
+                  required
+                  placeholder={lang === 'ar' ? 'اسم المنطقة بالإنجليزية' : 'Zone Name (EN)'}
+                  value={newZone.nameEn}
+                  onChange={(e) => setNewZone({ ...newZone, nameEn: e.target.value })}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200"
+                />
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="number"
+                    step="0.0001"
+                    placeholder="Lat"
+                    value={newZone.centerLat}
+                    onChange={(e) =>
+                      setNewZone({ ...newZone, centerLat: Number(e.target.value) })
+                    }
+                    className="px-3 py-2.5 rounded-xl border border-slate-200"
+                  />
+                  <input
+                    type="number"
+                    step="0.0001"
+                    placeholder="Lng"
+                    value={newZone.centerLng}
+                    onChange={(e) =>
+                      setNewZone({ ...newZone, centerLng: Number(e.target.value) })
+                    }
+                    className="px-3 py-2.5 rounded-xl border border-slate-200"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="number"
+                    step="0.5"
+                    placeholder={lang === 'ar' ? 'نطاق (كم)' : 'Radius (km)'}
+                    value={newZone.radiusKm}
+                    onChange={(e) =>
+                      setNewZone({ ...newZone, radiusKm: Number(e.target.value) })
+                    }
+                    className="px-3 py-2.5 rounded-xl border border-slate-200"
+                  />
+                  <input
+                    type="number"
+                    step="0.05"
+                    placeholder={lang === 'ar' ? 'ذروة (1.0 - 2.0)' : 'Surge (1.0)'}
+                    value={newZone.surgeMultiplier}
+                    onChange={(e) =>
+                      setNewZone({ ...newZone, surgeMultiplier: Number(e.target.value) })
+                    }
+                    className="px-3 py-2.5 rounded-xl border border-slate-200"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="w-full py-2.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-extrabold"
+                >
+                  {lang === 'ar' ? 'إنشاء المنطقة' : 'Create Zone'}
+                </button>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* EXECUTIVE ANALYTICS & PAYOUTS TAB */}
+        {tab === 'analytics' && (
+          <div className="space-y-5">
+            {analytics && (
+              <>
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                  {[
+                    {
+                      label: lang === 'ar' ? 'إجمالي الإيرادات' : 'Gross Revenue',
+                      value: `${analytics.totalRevenue} EGP`,
+                    },
+                    {
+                      label: lang === 'ar' ? 'سيولة المحافظ المتداولة' : 'Wallet Circulation',
+                      value: `${analytics.totalWalletCirculation} EGP`,
+                    },
+                    {
+                      label: lang === 'ar' ? 'طلبات سحب معلقة' : 'Pending Payouts',
+                      value: `${analytics.pendingPayoutsCount} (${analytics.pendingPayoutsAmount} EGP)`,
+                    },
+                    {
+                      label: lang === 'ar' ? 'المناطق النشطة' : 'Active Zones',
+                      value: `${analytics.activeZonesCount}`,
+                    },
+                  ].map((kpi) => (
+                    <div
+                      key={kpi.label}
+                      className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm"
+                    >
+                      <div className="text-[11px] font-bold text-slate-500">{kpi.label}</div>
+                      <div className="text-lg font-extrabold text-[#111834] mt-1">
+                        {kpi.value}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  <div className="bg-white rounded-3xl border border-slate-200 p-5 shadow-sm space-y-3">
+                    <h3 className="font-extrabold text-sm text-slate-900">
+                      {lang === 'ar' ? 'المبيعات حسب المتجر' : 'Revenue by Store'}
+                    </h3>
+                    {analytics.revenueByStore.length === 0 ? (
+                      <div className="text-xs text-slate-400">No store orders yet</div>
+                    ) : (
+                      analytics.revenueByStore.map((st) => {
+                        const maxRev = Math.max(1, analytics.revenueByStore[0]?.revenue || 1);
+                        return (
+                          <div key={st.storeId} className="space-y-1 text-xs">
+                            <div className="flex justify-between font-bold">
+                              <span>{lang === 'ar' ? st.nameAr : st.nameEn}</span>
+                              <span>
+                                {st.revenue} EGP ({st.ordersCount})
+                              </span>
+                            </div>
+                            <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                              <div
+                                className="h-full bg-violet-600 rounded-full"
+                                style={{ width: `${Math.round((st.revenue / maxRev) * 100)}%` }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  <div className="bg-white rounded-3xl border border-slate-200 p-5 shadow-sm space-y-3">
+                    <h3 className="font-extrabold text-sm text-slate-900">
+                      {lang === 'ar' ? 'طرق الدفع وأكثر الأصناف مبيعاً' : 'Payments & Top Items'}
+                    </h3>
+                    <div className="grid grid-cols-3 gap-2">
+                      {analytics.paymentBreakdown.map((p) => (
+                        <div
+                          key={p.method}
+                          className="p-2.5 rounded-2xl bg-slate-50 border border-slate-100 text-xs"
+                        >
+                          <div className="font-bold uppercase text-violet-700">{p.method}</div>
+                          <div className="font-extrabold text-slate-900">{p.revenue} EGP</div>
+                          <div className="text-[10px] text-slate-500">{p.ordersCount} orders</div>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="space-y-1.5 pt-2 border-t border-slate-100 text-xs">
+                      {analytics.topProducts.map((tp) => (
+                        <div key={tp.productId} className="flex justify-between font-bold">
+                          <span>{lang === 'ar' ? tp.nameAr : tp.nameEn}</span>
+                          <span className="text-emerald-700">
+                            {tp.unitsSold}× • {tp.revenue} EGP
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </>
+            )}
+
+            <div className="bg-white rounded-3xl border border-slate-200 p-5 shadow-sm space-y-3">
+              <div className="flex items-center gap-2 font-extrabold text-sm text-slate-900">
+                <Wallet className="w-4 h-4 text-violet-600" />
+                {lang === 'ar' ? 'طلبات سحب أرباح الكباتن' : 'Driver Payout Requests'}
+              </div>
+              {payouts.length === 0 ? (
+                <div className="text-xs text-slate-400">
+                  {lang === 'ar' ? 'لا توجد طلبات سحب حالياً' : 'No driver payout requests yet'}
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs text-start">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-slate-500">
+                        <th className="py-2 text-start">ID</th>
+                        <th className="py-2 text-start">{lang === 'ar' ? 'الكابتن' : 'Driver'}</th>
+                        <th className="py-2 text-start">{lang === 'ar' ? 'المبلغ' : 'Amount'}</th>
+                        <th className="py-2 text-start">{lang === 'ar' ? 'الطريقة' : 'Method'}</th>
+                        <th className="py-2 text-start">{lang === 'ar' ? 'الحالة' : 'Status'}</th>
+                        <th className="py-2 text-start">{lang === 'ar' ? 'الإجراء' : 'Action'}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {payouts.map((p) => (
+                        <tr key={p.id}>
+                          <td className="py-2.5 font-mono font-bold">{p.id}</td>
+                          <td className="py-2.5 font-bold">{p.driverName ?? p.driverId}</td>
+                          <td className="py-2.5 font-extrabold text-emerald-700">
+                            {p.amount} EGP
+                          </td>
+                          <td className="py-2.5">{p.method}</td>
+                          <td className="py-2.5 font-bold">{p.status}</td>
+                          <td className="py-2.5">
+                            <div className="flex gap-1.5">
+                              {p.status !== 'paid' && (
+                                <button
+                                  onClick={() => handlePayoutStatus(p.id, 'paid')}
+                                  className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-bold"
+                                >
+                                  {lang === 'ar' ? 'تم التحويل' : 'Mark Paid'}
+                                </button>
+                              )}
+                              {p.status === 'pending' && (
+                                <button
+                                  onClick={() => handlePayoutStatus(p.id, 'rejected')}
+                                  className="px-2.5 py-1 rounded-lg bg-rose-100 text-rose-700 font-bold"
+                                >
+                                  {lang === 'ar' ? 'رفض' : 'Reject'}
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           </div>
         )}

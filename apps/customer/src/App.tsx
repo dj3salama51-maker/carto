@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
 import {
+  Bell,
   Bot,
   CheckCircle2,
   ChevronDown,
   Clock,
+  Gift,
   Heart,
   Home,
   Languages,
@@ -27,7 +29,9 @@ import {
   Store as StoreIcon,
   Tag,
   Trash2,
+  Wallet,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   calculateDeliveryFee,
@@ -41,12 +45,15 @@ import {
   VEHICLE_LABELS,
   type AIChatResponse,
   type AIRecommendation,
+  type AppNotification,
+  type DeliveryZone,
   type DriverMatchCandidate,
   type GeocodeResult,
   type LanguageCode,
   type Order,
   type OrderMessage,
   type OrderStatus,
+  type PaymentMethod,
   type Product,
   type PromoCode,
   type SavedAddress,
@@ -55,6 +62,7 @@ import {
   type UserFavorite,
   type UserPreferences,
   type UserProfile,
+  type WalletSummary,
 } from '@carto/shared';
 import { apiRequest } from './api';
 import { InstallAppButton } from './components/InstallAppButton';
@@ -223,8 +231,20 @@ export default function App() {
   // Cart & Promo Checkout
   const [cartStore, setCartStore] = useState<Store | null>(null);
   const [cartItems, setCartItems] = useState<CartEntry[]>([]);
-  const [paymentMethod, setPaymentMethod] = useState<'cash' | 'card'>('cash');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
+  const [tipAmount, setTipAmount] = useState<number>(0);
+  const [scheduleMode, setScheduleMode] = useState<'now' | 'later'>('now');
+  const [scheduledFor, setScheduledFor] = useState<string>('');
+  const [activeZone, setActiveZone] = useState<DeliveryZone | null>(null);
   const [orderNotes, setOrderNotes] = useState('');
+
+  // Phase 3: Wallet, Loyalty & Notifications
+  const [wallet, setWallet] = useState<WalletSummary | null>(null);
+  const [walletModalOpen, setWalletModalOpen] = useState(false);
+  const [walletBusy, setWalletBusy] = useState(false);
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [unreadNotifs, setUnreadNotifs] = useState(0);
+  const [notifOpen, setNotifOpen] = useState(false);
   const [promoInput, setPromoInput] = useState('');
   const [appliedPromo, setAppliedPromo] = useState<{
     code: string;
@@ -364,14 +384,26 @@ export default function App() {
   const loadUserWorkspace = useCallback(async () => {
     if (!token) return;
     try {
-      const [meRes, prefsRes, addrRes, ordersRes, favRes] = await Promise.all([
-        apiRequest<{ user: UserProfile }>('/api/auth/me', {}, token),
-        apiRequest<{ preferences: UserPreferences }>('/api/preferences', {}, token),
-        apiRequest<{ addresses: SavedAddress[] }>('/api/addresses', {}, token),
-        apiRequest<{ orders: Order[] }>('/api/orders', {}, token),
-        apiRequest<{ favorites: UserFavorite[] }>('/api/favorites', {}, token),
-      ]);
+      const [meRes, prefsRes, addrRes, ordersRes, favRes, walletRes, notifRes] =
+        await Promise.all([
+          apiRequest<{ user: UserProfile }>('/api/auth/me', {}, token),
+          apiRequest<{ preferences: UserPreferences }>('/api/preferences', {}, token),
+          apiRequest<{ addresses: SavedAddress[] }>('/api/addresses', {}, token),
+          apiRequest<{ orders: Order[] }>('/api/orders', {}, token),
+          apiRequest<{ favorites: UserFavorite[] }>('/api/favorites', {}, token),
+          apiRequest<{ wallet: WalletSummary }>('/api/wallet', {}, token).catch(
+            () => ({ wallet: null })
+          ),
+          apiRequest<{ notifications: AppNotification[]; unreadCount: number }>(
+            '/api/notifications',
+            {},
+            token
+          ).catch(() => ({ notifications: [], unreadCount: 0 })),
+        ]);
       setUser(meRes.user);
+      if (walletRes.wallet) setWallet(walletRes.wallet);
+      setNotifications(notifRes.notifications);
+      setUnreadNotifs(notifRes.unreadCount);
       if (
         !manualOverrideRef.current &&
         meRes.user.lastLat != null &&
@@ -500,6 +532,14 @@ export default function App() {
     )
       .then((res) => setNearestCandidates(res.candidates))
       .catch(() => setNearestCandidates([]));
+
+    apiRequest<{ zone: DeliveryZone | null }>(
+      `/api/zones/detect?lat=${cartStore.lat}&lng=${cartStore.lng}`,
+      {},
+      token
+    )
+      .then((res) => setActiveZone(res.zone))
+      .catch(() => setActiveZone(null));
   }, [token, tab, cartStore, gps.lat, gps.lng, cartItems]);
 
   // Socket.IO Real-Time Connection
@@ -550,6 +590,15 @@ export default function App() {
 
     socket.on('order:created', upsertOrder);
     socket.on('order:updated', upsertOrder);
+    socket.on('wallet:updated', (updatedWallet: WalletSummary) => {
+      setWallet(updatedWallet);
+    });
+    socket.on('notification:new', (notif: AppNotification) => {
+      setNotifications((prev) =>
+        prev.some((n) => n.id === notif.id) ? prev : [notif, ...prev].slice(0, 30)
+      );
+      setUnreadNotifs((c) => c + 1);
+    });
     socket.on('order:message', (msg: OrderMessage) => {
       setLiveOrderMessages((prev) =>
         prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]
@@ -956,6 +1005,9 @@ export default function App() {
             },
             promoCode: appliedPromo?.code,
             paymentMethod,
+            tipAmount,
+            scheduledFor:
+              scheduleMode === 'later' && scheduledFor ? scheduledFor : undefined,
             notes: orderNotes,
             aiAssisted: aiAssistedOrder,
           }),
@@ -969,10 +1021,16 @@ export default function App() {
       setCartStore(null);
       setAppliedPromo(null);
       setPromoInput('');
+      setTipAmount(0);
+      setScheduleMode('now');
+      setScheduledFor('');
       setOrderNotes('');
       setAiAssistedOrder(false);
       setTab('orders');
       refreshOrders();
+      apiRequest<{ wallet: WalletSummary }>('/api/wallet', {}, token)
+        .then((w) => setWallet(w.wallet))
+        .catch(() => {});
       showToast(
         lang === 'ar'
           ? `تم إرسال الطلب ${res.order.id} وتعيين أقرب دليفري!`
@@ -1086,21 +1144,23 @@ export default function App() {
   // Auth Screen
   if (!token || !user) {
     return (
-      <div className="min-h-screen bg-slate-950 relative overflow-hidden flex items-center justify-center p-4">
-        <div className="absolute -top-32 -start-32 w-96 h-96 bg-teal-600/30 rounded-full blur-3xl" />
-        <div className="absolute -bottom-32 -end-32 w-96 h-96 bg-orange-500/20 rounded-full blur-3xl" />
+      <div className="min-h-screen bg-[#111834] relative overflow-hidden flex items-center justify-center p-4">
+        <div className="absolute -top-32 -start-32 w-96 h-96 bg-violet-600/35 rounded-full blur-3xl" />
+        <div className="absolute -bottom-32 -end-32 w-96 h-96 bg-indigo-500/25 rounded-full blur-3xl" />
 
-        <div className="relative w-full max-w-md bg-white/95 backdrop-blur-xl rounded-3xl shadow-2xl p-6 sm:p-8 space-y-6 border border-white/40">
+        <div className="relative w-full max-w-md bg-white/95 backdrop-blur-xl rounded-3xl shadow-2xl p-6 sm:p-8 space-y-6 border border-violet-200/40">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
-              <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-teal-600 to-emerald-500 text-white flex items-center justify-center text-2xl shadow-lg">
-                🛒
-              </div>
+              <img
+                src={`${import.meta.env.BASE_URL}logo.webp`}
+                alt="Carto"
+                className="w-14 h-14 rounded-2xl bg-white p-1 object-contain shadow-md border border-violet-100"
+              />
               <div>
-                <h1 className="text-2xl font-extrabold text-slate-900">
+                <h1 className="text-2xl font-extrabold text-[#111834]">
                   {lang === 'ar' ? 'كارتو | Carto' : 'Carto'}
                 </h1>
-                <p className="text-xs text-slate-500">{t.tagline}</p>
+                <p className="text-xs text-violet-700 font-semibold">{t.tagline}</p>
               </div>
             </div>
             <button
@@ -1163,7 +1223,7 @@ export default function App() {
             <button
               type="submit"
               disabled={authLoading}
-              className="w-full py-3.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-extrabold shadow-lg transition disabled:opacity-60"
+              className="w-full py-3.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-extrabold shadow-lg transition disabled:opacity-60"
             >
               {authMode === 'login' ? t.loginBtn : t.registerBtn}
             </button>
@@ -1172,16 +1232,16 @@ export default function App() {
           <button
             onClick={handleDemoLogin}
             disabled={authLoading}
-            className="w-full py-3.5 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white font-extrabold shadow-md transition flex items-center justify-center gap-2 text-sm"
+            className="w-full py-3.5 rounded-xl bg-gradient-to-r from-[#111834] to-violet-700 hover:from-[#1E1B4B] hover:to-violet-800 text-white font-extrabold shadow-md transition flex items-center justify-center gap-2 text-sm"
           >
-            <Sparkles className="w-4 h-4" />
+            <Sparkles className="w-4 h-4 text-violet-300" />
             {t.demoLogin}
           </button>
 
           <button
             type="button"
             onClick={() => setAuthMode(authMode === 'login' ? 'register' : 'login')}
-            className="w-full text-center text-sm text-teal-700 font-bold hover:underline"
+            className="w-full text-center text-sm text-violet-700 font-bold hover:underline"
           >
             {authMode === 'login' ? t.switchRegister : t.switchLogin}
           </button>
@@ -1195,10 +1255,65 @@ export default function App() {
   }
 
   const cartCount = cartItems.reduce((sum, i) => sum + i.quantity, 0);
+  const surgeMultiplier = activeZone?.surgeMultiplier ?? 1;
+  const surgedDeliveryFee = Math.round(cartDeliveryFee * surgeMultiplier);
   const effectiveTotal = Math.max(
     0,
-    cartSubtotal + cartDeliveryFee - (appliedPromo?.discountAmount ?? 0)
+    cartSubtotal + surgedDeliveryFee + tipAmount - (appliedPromo?.discountAmount ?? 0)
   );
+
+  const handleWalletTopUp = async (amount: number) => {
+    if (!token) return;
+    setWalletBusy(true);
+    try {
+      const res = await apiRequest<{ wallet: WalletSummary }>(
+        '/api/wallet/topup',
+        { method: 'POST', body: JSON.stringify({ amount }) },
+        token
+      );
+      setWallet(res.wallet);
+      showToast(
+        lang === 'ar'
+          ? `تم شحن المحفظة بمبلغ ${amount} ج.م 💳`
+          : `Wallet topped up +${amount} EGP!`
+      );
+    } catch (err) {
+      showToast((err as Error).message);
+    } finally {
+      setWalletBusy(false);
+    }
+  };
+
+  const handleRedeemPoints = async () => {
+    if (!token || !wallet) return;
+    const redeemable = Math.floor(wallet.loyaltyPoints / 100) * 100;
+    if (redeemable < 100) return;
+    setWalletBusy(true);
+    try {
+      const res = await apiRequest<{ wallet: WalletSummary; creditedEgp: number }>(
+        '/api/wallet/redeem',
+        { method: 'POST', body: JSON.stringify({ points: redeemable }) },
+        token
+      );
+      setWallet(res.wallet);
+      showToast(
+        lang === 'ar'
+          ? `تم استبدال ${redeemable} نقطة بمبلغ ${res.creditedEgp} ج.م ✨`
+          : `Redeemed ${redeemable} pts for ${res.creditedEgp} EGP!`
+      );
+    } catch (err) {
+      showToast((err as Error).message);
+    } finally {
+      setWalletBusy(false);
+    }
+  };
+
+  const handleMarkNotificationsRead = async () => {
+    if (!token) return;
+    setUnreadNotifs(0);
+    setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+    apiRequest('/api/notifications/read-all', { method: 'POST' }, token).catch(() => {});
+  };
 
   // Tracking Map Markers & Live Telemetry
   const trackingMarkers: MapMarker[] = [];
@@ -1273,12 +1388,14 @@ export default function App() {
       )}
 
       {/* Pro Glass Sticky Top Bar */}
-      <header className="sticky top-0 z-30 bg-white/90 backdrop-blur-lg border-b border-slate-200/80 shadow-sm">
+      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-lg border-b border-violet-100 shadow-sm">
         <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-teal-600 to-emerald-500 text-white flex items-center justify-center text-xl shadow-md shrink-0">
-              🛒
-            </div>
+            <img
+              src={`${import.meta.env.BASE_URL}logo.webp`}
+              alt="Carto"
+              className="w-11 h-11 rounded-2xl bg-white p-0.5 object-contain shadow-sm border border-violet-100 shrink-0"
+            />
             <button
               onClick={() => setGpsModalOpen(true)}
               className="text-start min-w-0 hover:bg-slate-100 rounded-2xl px-2.5 py-1.5 transition group"
@@ -1342,6 +1459,66 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              onClick={() => setWalletModalOpen(true)}
+              className="px-2.5 py-2 rounded-xl bg-violet-50 hover:bg-violet-100 text-violet-800 border border-violet-200 text-xs font-extrabold flex items-center gap-1.5"
+              title={lang === 'ar' ? 'محفظة ونقاط كارتو' : 'Carto Wallet & Points'}
+            >
+              <Wallet className="w-4 h-4 text-violet-600" />
+              <span>{wallet ? `${wallet.balance} ${t.egp}` : '...'}</span>
+            </button>
+
+            <div className="relative">
+              <button
+                onClick={() => {
+                  const next = !notifOpen;
+                  setNotifOpen(next);
+                  if (next && unreadNotifs > 0) handleMarkNotificationsRead();
+                }}
+                className="relative p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700"
+                title={lang === 'ar' ? 'الإشعارات' : 'Notifications'}
+              >
+                <Bell className="w-4 h-4" />
+                {unreadNotifs > 0 && (
+                  <span className="absolute -top-1 -end-1 w-4 h-4 rounded-full bg-violet-600 text-white text-[10px] font-extrabold flex items-center justify-center">
+                    {unreadNotifs > 9 ? '9+' : unreadNotifs}
+                  </span>
+                )}
+              </button>
+
+              {notifOpen && (
+                <div className="absolute end-0 mt-2 w-80 bg-white rounded-2xl shadow-2xl border border-slate-200 z-50 overflow-hidden">
+                  <div className="px-4 py-3 bg-[#111834] text-white flex items-center justify-between text-xs font-extrabold">
+                    <span>{lang === 'ar' ? 'مركز الإشعارات' : 'Notifications'}</span>
+                    <button
+                      onClick={() => setNotifOpen(false)}
+                      className="text-slate-300 hover:text-white"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">
+                    {notifications.length === 0 ? (
+                      <div className="p-5 text-center text-xs text-slate-400">
+                        {lang === 'ar' ? 'لا توجد إشعارات جديدة' : 'No notifications yet'}
+                      </div>
+                    ) : (
+                      notifications.map((n) => (
+                        <div key={n.id} className="p-3 text-xs space-y-0.5 hover:bg-slate-50">
+                          <div className="font-extrabold text-slate-900">
+                            {lang === 'ar' ? n.titleAr : n.titleEn}
+                          </div>
+                          <div className="text-slate-600">
+                            {lang === 'ar' ? n.bodyAr : n.bodyEn}
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
             <InstallAppButton lang={lang} variant="header" />
             <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 text-[11px] font-extrabold border border-emerald-200">
               <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
@@ -1410,8 +1587,8 @@ export default function App() {
         {tab === 'home' && (
           <>
             {/* Flagship Hero Banner */}
-            <div className="relative overflow-hidden bg-gradient-to-br from-slate-900 via-teal-900 to-emerald-800 rounded-3xl p-5 sm:p-7 text-white shadow-xl">
-              <div className="absolute -end-10 -top-10 w-56 h-56 bg-emerald-400/20 rounded-full blur-2xl" />
+            <div className="relative overflow-hidden bg-gradient-to-br from-[#111834] via-[#1E1B4B] to-violet-700 rounded-3xl p-5 sm:p-7 text-white shadow-xl">
+              <div className="absolute -end-10 -top-10 w-56 h-56 bg-violet-400/25 rounded-full blur-2xl" />
               <div className="relative grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
                 <div className="lg:col-span-7 space-y-3">
                   <div className="inline-flex items-center gap-1.5 bg-white/15 backdrop-blur px-3 py-1 rounded-full text-xs font-bold">
@@ -1993,32 +2170,118 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Payment & Notes */}
-                <div className="bg-white rounded-3xl border border-slate-200 p-4 space-y-3 shadow-sm">
-                  <div className="text-xs font-extrabold text-slate-700">
-                    {t.paymentMethod}
+                {/* Payment, Tipping, Schedule & Notes */}
+                <div className="bg-white rounded-3xl border border-slate-200 p-4 space-y-3.5 shadow-sm">
+                  <div className="flex items-center justify-between">
+                    <div className="text-xs font-extrabold text-slate-700">
+                      {t.paymentMethod}
+                    </div>
+                    {activeZone && surgeMultiplier > 1 && (
+                      <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 text-[10px] font-extrabold flex items-center gap-1">
+                        <Zap className="w-3 h-3" />
+                        {lang === 'ar' ? activeZone.nameAr : activeZone.nameEn} (
+                        {surgeMultiplier}x)
+                      </span>
+                    )}
                   </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    {(['cash', 'card'] as const).map((method) => (
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        { id: 'cash', label: `💵 ${t.cash}` },
+                        { id: 'card', label: `💳 ${t.card}` },
+                        {
+                          id: 'wallet',
+                          label: `💜 ${lang === 'ar' ? 'المحفظة' : 'Wallet'} (${wallet?.balance ?? 0})`,
+                        },
+                      ] as const
+                    ).map((m) => (
                       <button
-                        key={method}
-                        onClick={() => setPaymentMethod(method)}
-                        className={`py-2.5 rounded-xl text-xs font-bold border ${
-                          paymentMethod === method
-                            ? 'bg-teal-600 text-white border-teal-600'
+                        key={m.id}
+                        type="button"
+                        onClick={() => setPaymentMethod(m.id)}
+                        className={`py-2.5 px-2 rounded-xl text-xs font-bold border transition ${
+                          paymentMethod === m.id
+                            ? 'bg-violet-600 text-white border-violet-600 shadow-sm'
                             : 'bg-slate-50 text-slate-700 border-slate-200'
                         }`}
                       >
-                        {method === 'cash' ? `💵 ${t.cash}` : `💳 ${t.card}`}
+                        {m.label}
                       </button>
                     ))}
                   </div>
+
+                  {/* Driver Tipping */}
+                  <div className="space-y-1.5 pt-1 border-t border-slate-100">
+                    <div className="text-xs font-extrabold text-slate-700 flex items-center gap-1.5">
+                      <Gift className="w-3.5 h-3.5 text-violet-600" />
+                      {lang === 'ar'
+                        ? 'إكرامية اختيارية للكابتن (تذهب 100% للدليفري)'
+                        : 'Optional Driver Tip (100% goes to rider)'}
+                    </div>
+                    <div className="grid grid-cols-4 gap-2">
+                      {[0, 10, 20, 30].map((amt) => (
+                        <button
+                          key={amt}
+                          type="button"
+                          onClick={() => setTipAmount(amt)}
+                          className={`py-2 rounded-xl text-xs font-extrabold border ${
+                            tipAmount === amt
+                              ? 'bg-[#111834] text-white border-[#111834]'
+                              : 'bg-slate-50 text-slate-700 border-slate-200'
+                          }`}
+                        >
+                          {amt === 0
+                            ? lang === 'ar'
+                              ? 'بدون'
+                              : 'None'
+                            : `+${amt} ${t.egp}`}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Scheduled Order Option */}
+                  <div className="space-y-2 pt-1 border-t border-slate-100">
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setScheduleMode('now')}
+                        className={`py-2 rounded-xl text-xs font-extrabold border ${
+                          scheduleMode === 'now'
+                            ? 'bg-violet-50 text-violet-800 border-violet-300'
+                            : 'bg-slate-50 text-slate-600 border-slate-200'
+                        }`}
+                      >
+                        ⚡ {lang === 'ar' ? 'توصيل فوري الآن' : 'Deliver Now'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setScheduleMode('later')}
+                        className={`py-2 rounded-xl text-xs font-extrabold border ${
+                          scheduleMode === 'later'
+                            ? 'bg-violet-50 text-violet-800 border-violet-300'
+                            : 'bg-slate-50 text-slate-600 border-slate-200'
+                        }`}
+                      >
+                        🗓️ {lang === 'ar' ? 'جدولة لوقت لاحق' : 'Schedule Later'}
+                      </button>
+                    </div>
+                    {scheduleMode === 'later' && (
+                      <input
+                        type="datetime-local"
+                        value={scheduledFor}
+                        onChange={(e) => setScheduledFor(e.target.value)}
+                        className="w-full px-3.5 py-2 rounded-xl border border-violet-200 text-xs font-bold"
+                      />
+                    )}
+                  </div>
+
                   <input
                     type="text"
                     value={orderNotes}
                     onChange={(e) => setOrderNotes(e.target.value)}
                     placeholder={t.notesPlaceholder}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-teal-500"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-violet-500"
                   />
                 </div>
 
@@ -2091,11 +2354,22 @@ export default function App() {
                     </span>
                   </div>
                   <div className="flex justify-between text-slate-600">
-                    <span>{t.deliveryFee}</span>
                     <span>
-                      {cartDeliveryFee} {t.egp}
+                      {t.deliveryFee}
+                      {surgeMultiplier > 1 ? ` (⚡ ${surgeMultiplier}x)` : ''}
+                    </span>
+                    <span>
+                      {surgedDeliveryFee} {t.egp}
                     </span>
                   </div>
+                  {tipAmount > 0 && (
+                    <div className="flex justify-between text-violet-700 font-bold">
+                      <span>{lang === 'ar' ? 'إكرامية الكابتن' : 'Driver Tip'}</span>
+                      <span>
+                        +{tipAmount} {t.egp}
+                      </span>
+                    </div>
+                  )}
                   {appliedPromo && (
                     <div className="flex justify-between text-emerald-700 font-bold">
                       <span>
@@ -2117,7 +2391,7 @@ export default function App() {
                 <button
                   onClick={handlePlaceOrder}
                   disabled={placingOrder}
-                  className="w-full py-4 rounded-2xl bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-700 hover:to-emerald-700 text-white font-extrabold shadow-xl flex items-center justify-center gap-2 disabled:opacity-50"
+                  className="w-full py-4 rounded-2xl bg-gradient-to-r from-[#111834] to-violet-600 hover:from-[#1E1B4B] hover:to-violet-700 text-white font-extrabold shadow-xl flex items-center justify-center gap-2 disabled:opacity-50"
                 >
                   <Navigation className="w-4 h-4" />
                   {t.placeOrder}
@@ -2784,6 +3058,116 @@ export default function App() {
             )
           }
         />
+      )}
+
+      {/* Carto Wallet & Loyalty Modal */}
+      {walletModalOpen && wallet && (
+        <div className="fixed inset-0 z-[1100] bg-[#111834]/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-md rounded-3xl shadow-2xl max-h-[88vh] overflow-y-auto p-6 space-y-5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-2xl bg-violet-100 text-violet-700 flex items-center justify-center">
+                  <Wallet className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-extrabold text-base text-slate-900">
+                    {lang === 'ar' ? 'محفظة ونقاط كارتو' : 'Carto Wallet & Loyalty'}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    {lang === 'ar'
+                      ? 'ادفع بضغطة واحدة واكسب نقاط ولاء مع كل طلب'
+                      : 'Pay instantly & earn cashback points on every order'}
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setWalletModalOpen(false)}
+                className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="bg-gradient-to-br from-[#111834] to-violet-700 text-white rounded-3xl p-5 grid grid-cols-2 gap-4">
+              <div>
+                <div className="text-[11px] text-violet-200">
+                  {lang === 'ar' ? 'الرصيد المتاح' : 'Available Balance'}
+                </div>
+                <div className="text-2xl font-extrabold mt-0.5">
+                  {wallet.balance} <span className="text-xs">{t.egp}</span>
+                </div>
+              </div>
+              <div className="border-s border-white/15 ps-4">
+                <div className="text-[11px] text-amber-300">
+                  {lang === 'ar' ? 'نقاط الولاء' : 'Loyalty Points'}
+                </div>
+                <div className="text-2xl font-extrabold mt-0.5 text-amber-300">
+                  {wallet.loyaltyPoints} ✨
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <div className="text-xs font-extrabold text-slate-700">
+                {lang === 'ar' ? 'شحن سريع للمحفظة:' : 'Quick Top-Up:'}
+              </div>
+              <div className="grid grid-cols-4 gap-2">
+                {[50, 100, 250, 500].map((amt) => (
+                  <button
+                    key={amt}
+                    disabled={walletBusy}
+                    onClick={() => handleWalletTopUp(amt)}
+                    className="py-2 rounded-xl bg-violet-50 hover:bg-violet-100 text-violet-800 border border-violet-200 text-xs font-extrabold"
+                  >
+                    +{amt}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <button
+              disabled={walletBusy || wallet.loyaltyPoints < 100}
+              onClick={handleRedeemPoints}
+              className="w-full py-3 rounded-2xl bg-amber-400 hover:bg-amber-500 text-slate-950 font-extrabold text-xs disabled:opacity-40 transition"
+            >
+              {lang === 'ar'
+                ? `استبدال النقاط برصيد (كل 100 نقطة = 25 ج.م)`
+                : `Redeem Points (100 pts = 25 EGP)`}
+            </button>
+
+            <div className="space-y-2">
+              <div className="text-xs font-extrabold text-slate-700">
+                {lang === 'ar' ? 'آخر العمليات' : 'Recent Transactions'}
+              </div>
+              <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                {wallet.transactions.map((tx) => (
+                  <div
+                    key={tx.id}
+                    className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-100 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-800 truncate">
+                        {lang === 'ar' ? tx.descriptionAr : tx.descriptionEn}
+                      </div>
+                      <div className="text-[10px] text-slate-400">
+                        {new Date(tx.createdAt).toLocaleString()}
+                      </div>
+                    </div>
+                    <span
+                      className={`font-extrabold shrink-0 ${
+                        tx.amount >= 0 ? 'text-emerald-600' : 'text-rose-600'
+                      }`}
+                    >
+                      {tx.amount !== 0
+                        ? `${tx.amount > 0 ? '+' : ''}${tx.amount} ${t.egp}`
+                        : `${tx.pointsDelta > 0 ? '+' : ''}${tx.pointsDelta} pts`}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Mobile Bottom Navigation */}

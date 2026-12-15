@@ -2,7 +2,14 @@ import crypto from 'node:crypto';
 import { Router } from 'express';
 import type { Server as SocketIOServer } from 'socket.io';
 import { z } from 'zod';
-import type { DispatchScoreInfo, SystemMetrics } from '@carto/shared';
+import type {
+  DispatchScoreInfo,
+  ExecutiveAnalytics,
+  OrderItem,
+  PaymentMethod,
+  StoreCategory,
+  SystemMetrics,
+} from '@carto/shared';
 import { hashPassword, requireAuth, requireRole } from '../../core/auth.js';
 import type { CartoDb } from '../../core/db/database.js';
 import type { EventBus } from '../../core/events.js';
@@ -148,6 +155,18 @@ export function createAdminRouter(
         db.prepare('SELECT COUNT(*) AS count FROM products').get() as { count: number }
       ).count;
 
+      const activeZones = (
+        db
+          .prepare('SELECT COUNT(*) AS count FROM delivery_zones WHERE is_active = 1')
+          .get() as { count: number }
+      ).count;
+
+      const pendingPayouts = (
+        db
+          .prepare("SELECT COUNT(*) AS count FROM driver_payouts WHERE status = 'pending'")
+          .get() as { count: number }
+      ).count;
+
       const aiStatus = aiService.getStatus();
 
       const metrics: SystemMetrics = {
@@ -169,9 +188,182 @@ export function createAdminRouter(
         geminiConfigured: aiStatus.geminiConfigured,
         openaiConfigured: aiStatus.openaiConfigured,
         connectedSockets: io.engine.clientsCount,
+        activeZones,
+        pendingPayouts,
+        phase: 4,
       };
 
       res.json({ metrics });
+    }
+  );
+
+  router.get(
+    '/admin/analytics',
+    requireAuth,
+    requireRole('admin'),
+    (_req, res) => {
+      const storeRows = db
+        .prepare('SELECT id, name_ar, name_en, category FROM stores')
+        .all() as unknown as Array<{
+        id: string;
+        name_ar: string;
+        name_en: string;
+        category: StoreCategory;
+      }>;
+      const storeMap = new Map(storeRows.map((s) => [s.id, s]));
+
+      const orders = db
+        .prepare('SELECT store_id, status, total, payment_method, items_json FROM orders')
+        .all() as unknown as Array<{
+        store_id: string;
+        status: string;
+        total: number;
+        payment_method: PaymentMethod;
+        items_json: string;
+      }>;
+
+      const byStore = new Map<
+        string,
+        { storeId: string; nameAr: string; nameEn: string; revenue: number; ordersCount: number }
+      >();
+      const byCategory = new Map<
+        StoreCategory,
+        { category: StoreCategory; revenue: number; ordersCount: number }
+      >();
+      const byPayment = new Map<
+        PaymentMethod,
+        { method: PaymentMethod; revenue: number; ordersCount: number }
+      >();
+      const byProduct = new Map<
+        string,
+        { productId: string; nameAr: string; nameEn: string; unitsSold: number; revenue: number }
+      >();
+
+      let totalRevenue = 0;
+      let deliveredOrders = 0;
+
+      for (const o of orders) {
+        if (o.status === 'cancelled') continue;
+        if (o.status === 'delivered') deliveredOrders += 1;
+        totalRevenue += o.total;
+
+        const st = storeMap.get(o.store_id);
+        if (st) {
+          const prevS = byStore.get(st.id) ?? {
+            storeId: st.id,
+            nameAr: st.name_ar,
+            nameEn: st.name_en,
+            revenue: 0,
+            ordersCount: 0,
+          };
+          prevS.revenue = Math.round((prevS.revenue + o.total) * 100) / 100;
+          prevS.ordersCount += 1;
+          byStore.set(st.id, prevS);
+
+          const prevC = byCategory.get(st.category) ?? {
+            category: st.category,
+            revenue: 0,
+            ordersCount: 0,
+          };
+          prevC.revenue = Math.round((prevC.revenue + o.total) * 100) / 100;
+          prevC.ordersCount += 1;
+          byCategory.set(st.category, prevC);
+        }
+
+        const method = o.payment_method || 'cash';
+        const prevP = byPayment.get(method) ?? {
+          method,
+          revenue: 0,
+          ordersCount: 0,
+        };
+        prevP.revenue = Math.round((prevP.revenue + o.total) * 100) / 100;
+        prevP.ordersCount += 1;
+        byPayment.set(method, prevP);
+
+        try {
+          const items = JSON.parse(o.items_json) as OrderItem[];
+          for (const item of items) {
+            const prevProd = byProduct.get(item.productId) ?? {
+              productId: item.productId,
+              nameAr: item.nameAr,
+              nameEn: item.nameEn,
+              unitsSold: 0,
+              revenue: 0,
+            };
+            prevProd.unitsSold += item.quantity;
+            prevProd.revenue =
+              Math.round((prevProd.revenue + item.price * item.quantity) * 100) / 100;
+            byProduct.set(item.productId, prevProd);
+          }
+        } catch {
+          // ignore malformed items JSON
+        }
+      }
+
+      const driverLeaderboard = (
+        db
+          .prepare(`
+            SELECT d.user_id, u.name, d.completed_trips, d.total_earnings, d.rating
+            FROM drivers d
+            JOIN users u ON d.user_id = u.id
+            ORDER BY d.completed_trips DESC, d.rating DESC
+            LIMIT 10
+          `)
+          .all() as unknown as Array<{
+          user_id: string;
+          name: string;
+          completed_trips: number;
+          total_earnings: number;
+          rating: number;
+        }>
+      ).map((d) => ({
+        userId: d.user_id,
+        name: d.name,
+        completedTrips: d.completed_trips,
+        totalEarnings: Math.round(d.total_earnings * 100) / 100,
+        rating: d.rating,
+      }));
+
+      const payoutStats = db
+        .prepare(
+          "SELECT COUNT(*) AS count, COALESCE(SUM(amount), 0) AS total FROM driver_payouts WHERE status = 'pending'"
+        )
+        .get() as { count: number; total: number };
+
+      const walletCirculation = (
+        db.prepare('SELECT COALESCE(SUM(balance), 0) AS total FROM wallets').get() as {
+          total: number;
+        }
+      ).total;
+
+      const activeZonesCount = (
+        db
+          .prepare('SELECT COUNT(*) AS count FROM delivery_zones WHERE is_active = 1')
+          .get() as { count: number }
+      ).count;
+
+      const analytics: ExecutiveAnalytics = {
+        totalRevenue: Math.round(totalRevenue * 100) / 100,
+        totalOrders: orders.length,
+        deliveredOrders,
+        pendingPayoutsCount: payoutStats.count,
+        pendingPayoutsAmount: Math.round((payoutStats.total || 0) * 100) / 100,
+        totalWalletCirculation: Math.round((walletCirculation || 0) * 100) / 100,
+        activeZonesCount,
+        revenueByStore: Array.from(byStore.values())
+          .sort((a, b) => b.revenue - a.revenue)
+          .slice(0, 8),
+        revenueByCategory: Array.from(byCategory.values()).sort(
+          (a, b) => b.revenue - a.revenue
+        ),
+        paymentBreakdown: Array.from(byPayment.values()),
+        topProducts: Array.from(byProduct.values())
+          .sort((a, b) => b.unitsSold - a.unitsSold)
+          .slice(0, 5),
+        driverLeaderboard,
+      };
+
+      res.json({ analytics });
     }
   );
 

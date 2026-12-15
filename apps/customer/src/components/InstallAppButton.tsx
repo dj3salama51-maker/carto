@@ -143,7 +143,7 @@ export function InstallAppButton({
         <button
           type="button"
           onClick={handleInstallClick}
-          className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-700 hover:to-emerald-700 text-white font-extrabold text-xs sm:text-sm shadow-md transition flex items-center justify-center gap-2"
+          className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-[#111834] to-violet-600 hover:from-[#1E1B4B] hover:to-violet-700 text-white font-extrabold text-xs sm:text-sm shadow-md transition flex items-center justify-center gap-2"
         >
           <Smartphone className="w-4 h-4" />
           <span>
@@ -166,7 +166,7 @@ export function InstallAppButton({
               ? 'تنزيل تطبيق الموبايل'
               : 'Install Mobile App'
           }
-          className="px-2.5 sm:px-3 py-2 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-700 border border-teal-200 text-xs font-extrabold flex items-center gap-1.5 transition shrink-0"
+          className="px-2.5 sm:px-3 py-2 rounded-xl bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 text-xs font-extrabold flex items-center gap-1.5 transition shrink-0"
         >
           <Smartphone className="w-4 h-4 shrink-0" />
           <span className="hidden sm:inline">

@@ -1,9 +1,13 @@
 import { EventEmitter } from 'node:events';
 import type {
+  AppNotification,
+  DeliveryZone,
+  DriverPayout,
   DriverProfile,
   Order,
   OrderMessage,
   UserPreferences,
+  WalletSummary,
 } from '@carto/shared';
 
 export interface CartoEvents {
@@ -26,22 +30,35 @@ export interface CartoEvents {
   };
   'driver:status': { driver: DriverProfile };
   'preferences:updated': { preferences: UserPreferences };
+  'notification:new': { notification: AppNotification };
+  'wallet:updated': { wallet: WalletSummary };
+  'zone:updated': { zone: DeliveryZone | null; deletedZoneId?: string };
+  'payout:updated': { payout: DriverPayout };
 }
 
+export type ExternalEventPublisher = <K extends keyof CartoEvents>(
+  event: K,
+  payload: CartoEvents[K]
+) => void;
+
 /**
- * In-process typed EventBus for Phase 1 Modular Monolith.
- * Phase 2 scaling: swap implementation with Redis Pub/Sub or Kafka adapter
- * without changing module services.
+ * Typed EventBus with optional external Pub/Sub bridge (Redis/Kafka adapter ready).
  */
 export class EventBus {
   private emitter = new EventEmitter();
+  private externalPublisher: ExternalEventPublisher | null = null;
 
   constructor() {
-    this.emitter.setMaxListeners(50);
+    this.emitter.setMaxListeners(100);
+  }
+
+  setExternalPublisher(publisher: ExternalEventPublisher | null): void {
+    this.externalPublisher = publisher;
   }
 
   emit<K extends keyof CartoEvents>(event: K, payload: CartoEvents[K]): void {
     this.emitter.emit(event, payload);
+    this.externalPublisher?.(event, payload);
   }
 
   on<K extends keyof CartoEvents>(

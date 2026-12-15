@@ -108,3 +108,33 @@ export function scoreDriverCandidate(input: DriverScoreInput): DriverScoreResult
     etaMinutes,
   };
 }
+
+/**
+ * Spatial grid cell indexing for O(1) multi-driver lookup before Haversine ranking
+ * (mirrors PostGIS ST_SnapToGrid / H3 coarse bucketing for Phase 2+ horizontal scale).
+ */
+export function encodeSpatialCell(
+  lat: number,
+  lng: number,
+  cellSizeDeg = 0.02
+): string {
+  const row = Math.floor(lat / cellSizeDeg);
+  const col = Math.floor(lng / cellSizeDeg);
+  return `${row}:${col}`;
+}
+
+export function getNeighborSpatialCells(
+  lat: number,
+  lng: number,
+  cellSizeDeg = 0.02
+): string[] {
+  const row = Math.floor(lat / cellSizeDeg);
+  const col = Math.floor(lng / cellSizeDeg);
+  const cells: string[] = [];
+  for (let dr = -1; dr <= 1; dr++) {
+    for (let dc = -1; dc <= 1; dc++) {
+      cells.push(`${row + dr}:${col + dc}`);
+    }
+  }
+  return cells;
+}

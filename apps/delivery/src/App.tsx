@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
 import {
+  Bell,
   CheckCircle2,
+  Clock,
   Compass,
   DollarSign,
+  Gift,
   History,
   Languages,
   LogOut,
@@ -19,6 +22,7 @@ import {
   Send,
   Sparkles,
   Star,
+  Wallet,
   X,
   XCircle,
 } from 'lucide-react';
@@ -26,6 +30,8 @@ import {
   haversineDistanceKm,
   ORDER_STATUS_LABELS,
   VEHICLE_LABELS,
+  type AppNotification,
+  type DriverPayout,
   type DriverProfile,
   type LanguageCode,
   type Order,
@@ -59,10 +65,21 @@ export default function App() {
   const [autoDriving, setAutoDriving] = useState(false);
   const [countdownSec, setCountdownSec] = useState<number>(30);
 
-  // In-Trip Chat
+  // In-Trip Chat, Payouts & Notifications
   const [chatOpen, setChatOpen] = useState(false);
   const [chatMessages, setChatMessages] = useState<OrderMessage[]>([]);
   const [chatText, setChatText] = useState('');
+  const [payoutModalOpen, setPayoutModalOpen] = useState(false);
+  const [payouts, setPayouts] = useState<DriverPayout[]>([]);
+  const [availablePayoutBalance, setAvailablePayoutBalance] = useState<number>(0);
+  const [payoutForm, setPayoutForm] = useState<{
+    amount: number;
+    method: DriverPayout['method'];
+    note: string;
+  }>({ amount: 100, method: 'instapay', note: '' });
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [unreadNotifs, setUnreadNotifs] = useState(0);
+  const [notifOpen, setNotifOpen] = useState(false);
 
   const watchIdRef = useRef<number | null>(null);
   const socketRef = useRef<Socket | null>(null);
@@ -93,12 +110,28 @@ export default function App() {
   const loadDriverWorkspace = useCallback(async () => {
     if (!token) return;
     try {
-      const [profileRes, ordersRes] = await Promise.all([
+      const [profileRes, ordersRes, payoutRes, notifRes] = await Promise.all([
         apiRequest<{ driver: DriverProfile }>('/api/drivers/me/profile', {}, token),
         apiRequest<{ orders: Order[] }>('/api/orders', {}, token),
+        apiRequest<{
+          payouts: DriverPayout[];
+          balance: { availableForPayout: number };
+        }>('/api/drivers/me/payouts', {}, token).catch(() => ({
+          payouts: [],
+          balance: { availableForPayout: 0 },
+        })),
+        apiRequest<{ notifications: AppNotification[]; unreadCount: number }>(
+          '/api/notifications',
+          {},
+          token
+        ).catch(() => ({ notifications: [], unreadCount: 0 })),
       ]);
       setDriver(profileRes.driver);
       setOrders(ordersRes.orders);
+      setPayouts(payoutRes.payouts);
+      setAvailablePayoutBalance(payoutRes.balance.availableForPayout);
+      setNotifications(notifRes.notifications);
+      setUnreadNotifs(notifRes.unreadCount);
     } catch {
       localStorage.removeItem('carto_driver_token');
       setToken(null);
@@ -171,6 +204,16 @@ export default function App() {
     });
     socket.on('driver:status', (updated: DriverProfile) => {
       setDriver(updated);
+    });
+    socket.on('payout:updated', (payout: DriverPayout) => {
+      setPayouts((prev) => [payout, ...prev.filter((p) => p.id !== payout.id)]);
+      loadDriverWorkspaceRef.current();
+    });
+    socket.on('notification:new', (notif: AppNotification) => {
+      setNotifications((prev) =>
+        prev.some((n) => n.id === notif.id) ? prev : [notif, ...prev].slice(0, 30)
+      );
+      setUnreadNotifs((c) => c + 1);
     });
     socket.on('order:message', (msg: OrderMessage) => {
       setChatMessages((prev) =>
@@ -534,18 +577,52 @@ export default function App() {
     }
   };
 
+  const handleRequestPayout = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token) return;
+    try {
+      const res = await apiRequest<{
+        payout: DriverPayout;
+        balance: { availableForPayout: number };
+      }>(
+        '/api/drivers/me/payout',
+        { method: 'POST', body: JSON.stringify(payoutForm) },
+        token
+      );
+      setPayouts((prev) => [res.payout, ...prev]);
+      setAvailablePayoutBalance(res.balance.availableForPayout);
+      setPayoutForm({ amount: 100, method: 'instapay', note: '' });
+      showToast(
+        lang === 'ar'
+          ? '💸 تم إرسال طلب سحب الأرباح بنجاح!'
+          : '💸 Payout request submitted!'
+      );
+    } catch (err) {
+      showToast((err as Error).message);
+    }
+  };
+
+  const handleMarkNotificationsRead = () => {
+    if (!token) return;
+    setUnreadNotifs(0);
+    setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+    apiRequest('/api/notifications/read-all', { method: 'POST' }, token).catch(() => {});
+  };
+
   if (!token || !driver) {
     return (
-      <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-4">
-        <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-6 sm:p-8 space-y-6 shadow-2xl">
+      <div className="min-h-screen bg-[#111834] text-white flex items-center justify-center p-4">
+        <div className="w-full max-w-md bg-slate-900/95 border border-violet-500/25 rounded-3xl p-6 sm:p-8 space-y-6 shadow-2xl">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
-              <div className="w-12 h-12 rounded-2xl bg-emerald-500 text-slate-950 flex items-center justify-center text-2xl font-bold shadow-lg">
-                🛵
-              </div>
+              <img
+                src={`${import.meta.env.BASE_URL}logo.webp`}
+                alt="Carto Captain"
+                className="w-12 h-12 rounded-2xl bg-white p-1 object-contain shadow-lg"
+              />
               <div>
                 <h1 className="text-xl font-extrabold">Carto Captain</h1>
-                <p className="text-xs text-slate-400">
+                <p className="text-xs text-violet-300">
                   {lang === 'ar'
                     ? 'منصة الدليفري الاحترافية بالـ GPS الحي'
                     : 'Pro Live GPS Rider Cockpit'}
@@ -717,13 +794,15 @@ export default function App() {
       )}
 
       {/* Cockpit Header */}
-      <header className="bg-slate-950 text-white px-4 py-4 shadow-xl border-b border-slate-800">
+      <header className="bg-[#111834] text-white px-4 py-4 shadow-xl border-b border-violet-500/25">
         <div className="max-w-4xl mx-auto space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-3">
-              <div className="w-11 h-11 rounded-2xl bg-emerald-500 text-slate-950 flex items-center justify-center text-2xl shadow-lg">
-                {VEHICLE_LABELS[driver.vehicleType].emoji}
-              </div>
+              <img
+                src={`${import.meta.env.BASE_URL}logo.webp`}
+                alt="Carto"
+                className="w-11 h-11 rounded-2xl bg-white p-0.5 object-contain shadow-lg"
+              />
               <div>
                 <h1 className="font-extrabold text-base">{driver.name}</h1>
                 <div className="text-xs text-slate-400 flex flex-wrap items-center gap-2">
@@ -753,6 +832,52 @@ export default function App() {
             </div>
 
             <div className="flex items-center gap-2">
+              <div className="relative">
+                <button
+                  onClick={() => {
+                    const next = !notifOpen;
+                    setNotifOpen(next);
+                    if (next && unreadNotifs > 0) handleMarkNotificationsRead();
+                  }}
+                  className="relative p-2 rounded-xl bg-white/10 hover:bg-white/20"
+                  title={lang === 'ar' ? 'الإشعارات' : 'Notifications'}
+                >
+                  <Bell className="w-4 h-4" />
+                  {unreadNotifs > 0 && (
+                    <span className="absolute -top-1 -end-1 w-4 h-4 rounded-full bg-violet-500 text-white text-[10px] font-extrabold flex items-center justify-center">
+                      {unreadNotifs > 9 ? '9+' : unreadNotifs}
+                    </span>
+                  )}
+                </button>
+                {notifOpen && (
+                  <div className="absolute end-0 mt-2 w-72 bg-slate-900 border border-violet-500/30 rounded-2xl shadow-2xl z-50 overflow-hidden">
+                    <div className="px-3.5 py-2.5 bg-[#111834] flex items-center justify-between text-xs font-extrabold">
+                      <span>{lang === 'ar' ? 'الإشعارات' : 'Alerts'}</span>
+                      <button onClick={() => setNotifOpen(false)}>
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                    <div className="max-h-60 overflow-y-auto divide-y divide-slate-800">
+                      {notifications.length === 0 ? (
+                        <div className="p-4 text-center text-xs text-slate-400">
+                          {lang === 'ar' ? 'لا توجد إشعارات' : 'No alerts'}
+                        </div>
+                      ) : (
+                        notifications.map((n) => (
+                          <div key={n.id} className="p-3 text-xs space-y-0.5">
+                            <div className="font-bold text-white">
+                              {lang === 'ar' ? n.titleAr : n.titleEn}
+                            </div>
+                            <div className="text-slate-400">
+                              {lang === 'ar' ? n.bodyAr : n.bodyEn}
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
               <InstallAppButton lang={lang} variant="header" />
               <button
                 onClick={toggleDutyOnline}
@@ -793,14 +918,18 @@ export default function App() {
               </div>
               <div className="font-extrabold text-sm">{driver.completedTrips}</div>
             </div>
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-2.5">
-              <div className="text-[11px] text-slate-400">
-                {lang === 'ar' ? 'الأرباح' : 'Earnings'}
+            <button
+              onClick={() => setPayoutModalOpen(true)}
+              className="bg-slate-900/90 hover:bg-slate-800 border border-violet-500/30 rounded-2xl p-2.5 text-center transition"
+            >
+              <div className="text-[11px] text-violet-300 flex items-center justify-center gap-1">
+                <Wallet className="w-3 h-3" />
+                {lang === 'ar' ? 'الأرباح (سحب)' : 'Earnings (Cashout)'}
               </div>
               <div className="font-extrabold text-sm text-emerald-400">
                 {driver.totalEarnings} {lang === 'ar' ? 'ج.م' : 'EGP'}
               </div>
-            </div>
+            </button>
             <div className="bg-slate-900 border border-slate-800 rounded-2xl p-2.5">
               <div className="text-[11px] text-slate-400">
                 {lang === 'ar' ? 'المركبة' : 'Vehicle'}
@@ -859,8 +988,21 @@ export default function App() {
                   <span className="font-extrabold text-base text-emerald-700 flex items-center gap-1">
                     <DollarSign className="w-4 h-4" />+{incomingOrder.deliveryFee}{' '}
                     {lang === 'ar' ? 'ج.م' : 'EGP'}
+                    {(incomingOrder.tipAmount ?? 0) > 0 && (
+                      <span className="ms-1 px-2 py-0.5 rounded-full bg-violet-100 text-violet-800 text-[11px] flex items-center gap-0.5">
+                        <Gift className="w-3 h-3" />+{incomingOrder.tipAmount}
+                      </span>
+                    )}
                   </span>
                 </div>
+
+                {incomingOrder.scheduledFor && (
+                  <div className="px-3 py-1.5 rounded-xl bg-white border border-amber-300 text-amber-900 text-xs font-bold flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5" />
+                    {lang === 'ar' ? 'مجدول لـ:' : 'Scheduled:'}{' '}
+                    {new Date(incomingOrder.scheduledFor).toLocaleString()}
+                  </div>
+                )}
 
                 {/* Progress Bar */}
                 <div className="w-full h-1.5 bg-amber-200 rounded-full overflow-hidden">
@@ -1271,6 +1413,124 @@ export default function App() {
                   <Send className="w-3.5 h-3.5" />
                 </button>
               </form>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Driver Payout / Cashout Modal */}
+      {payoutModalOpen && (
+        <div className="fixed inset-0 z-[1100] bg-[#111834]/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-md rounded-3xl shadow-2xl max-h-[88vh] overflow-y-auto p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-2xl bg-violet-100 text-violet-700 flex items-center justify-center">
+                  <Wallet className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-extrabold text-base text-slate-900">
+                    {lang === 'ar' ? 'سحب أرباح الكابتن' : 'Rider Earnings Cashout'}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    {lang === 'ar'
+                      ? `الرصيد المتاح للسحب: ${availablePayoutBalance} ج.م`
+                      : `Available for payout: ${availablePayoutBalance} EGP`}
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setPayoutModalOpen(false)}
+                className="p-2 rounded-xl bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleRequestPayout} className="space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="number"
+                  min={50}
+                  required
+                  placeholder={lang === 'ar' ? 'المبلغ (الحد الأدنى 50)' : 'Amount (min 50)'}
+                  value={payoutForm.amount}
+                  onChange={(e) =>
+                    setPayoutForm({ ...payoutForm, amount: Number(e.target.value) })
+                  }
+                  className="px-3 py-2.5 rounded-xl border border-slate-200 font-bold"
+                />
+                <select
+                  value={payoutForm.method}
+                  onChange={(e) =>
+                    setPayoutForm({
+                      ...payoutForm,
+                      method: e.target.value as DriverPayout['method'],
+                    })
+                  }
+                  className="px-3 py-2.5 rounded-xl border border-slate-200 font-bold"
+                >
+                  <option value="instapay">InstaPay</option>
+                  <option value="vodafone_cash">Vodafone Cash</option>
+                  <option value="bank">{lang === 'ar' ? 'تحويل بنكي' : 'Bank Transfer'}</option>
+                </select>
+              </div>
+              <input
+                type="text"
+                placeholder={
+                  lang === 'ar'
+                    ? 'رقم المحفظة / حساب InstaPay (اختياري)'
+                    : 'InstaPay / Wallet handle (optional)'
+                }
+                value={payoutForm.note}
+                onChange={(e) => setPayoutForm({ ...payoutForm, note: e.target.value })}
+                className="w-full px-3 py-2.5 rounded-xl border border-slate-200"
+              />
+              <button
+                type="submit"
+                disabled={availablePayoutBalance < 50}
+                className="w-full py-3 rounded-2xl bg-violet-600 hover:bg-violet-700 text-white font-extrabold disabled:opacity-40"
+              >
+                {lang === 'ar' ? 'إرسال طلب السحب' : 'Request Cashout'}
+              </button>
+            </form>
+
+            <div className="space-y-2 pt-2 border-t border-slate-100">
+              <div className="text-xs font-extrabold text-slate-700">
+                {lang === 'ar' ? 'سجل طلبات السحب' : 'Payout History'}
+              </div>
+              {payouts.length === 0 ? (
+                <div className="text-xs text-slate-400 text-center py-3">
+                  {lang === 'ar' ? 'لا توجد طلبات سحب سابقة' : 'No payout requests yet'}
+                </div>
+              ) : (
+                <div className="space-y-1.5 max-h-44 overflow-y-auto">
+                  {payouts.map((p) => (
+                    <div
+                      key={p.id}
+                      className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 border border-slate-100 text-xs"
+                    >
+                      <div>
+                        <div className="font-extrabold text-slate-800">
+                          {p.amount} EGP • {p.method}
+                        </div>
+                        <div className="text-[10px] text-slate-400">
+                          {p.id} • {new Date(p.createdAt).toLocaleDateString()}
+                        </div>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold ${
+                          p.status === 'paid'
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : p.status === 'rejected'
+                            ? 'bg-rose-100 text-rose-700'
+                            : 'bg-amber-100 text-amber-800'
+                        }`}
+                      >
+                        {p.status}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         </div>

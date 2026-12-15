@@ -1,4 +1,6 @@
-export type UserRole = 'customer' | 'driver' | 'admin';
+export type UserRole = 'customer' | 'driver' | 'admin' | 'merchant';
+
+export type PaymentMethod = 'cash' | 'card' | 'wallet';
 
 export type LanguageCode = 'ar' | 'en';
 
@@ -49,6 +51,7 @@ export interface UserProfile {
   phone: string;
   role: UserRole;
   lang: LanguageCode;
+  storeId?: string | null;
   createdAt: string;
   lastLat?: number | null;
   lastLng?: number | null;
@@ -246,7 +249,14 @@ export interface Order {
   deliveryLat: number;
   deliveryLng: number;
   deliveryDetails: AddressDetails | null;
-  paymentMethod: 'cash' | 'card';
+  paymentMethod: PaymentMethod;
+  tipAmount?: number;
+  surgeMultiplier?: number;
+  zoneId?: string | null;
+  zoneNameAr?: string | null;
+  zoneNameEn?: string | null;
+  scheduledFor?: string | null;
+  loyaltyPointsEarned?: number;
   notes: string;
   rejectedDriverIds: string[];
   dispatchScore: DispatchScoreInfo | null;
@@ -350,4 +360,108 @@ export interface SystemMetrics {
   geminiConfigured: boolean;
   openaiConfigured: boolean;
   connectedSockets: number;
+  activeZones?: number;
+  pendingPayouts?: number;
+  phase?: number;
+}
+
+export interface DeliveryZone {
+  id: string;
+  nameAr: string;
+  nameEn: string;
+  city: string;
+  centerLat: number;
+  centerLng: number;
+  radiusKm: number;
+  surgeMultiplier: number;
+  baseFeeOverride: number | null;
+  isActive: boolean;
+  createdAt: string;
+}
+
+export interface WalletTransaction {
+  id: string;
+  userId: string;
+  type: 'topup' | 'order_payment' | 'refund' | 'loyalty_redeem' | 'loyalty_earn';
+  amount: number;
+  pointsDelta: number;
+  descriptionAr: string;
+  descriptionEn: string;
+  orderId: string | null;
+  createdAt: string;
+}
+
+export interface WalletSummary {
+  userId: string;
+  balance: number;
+  loyaltyPoints: number;
+  lifetimeEarned: number;
+  updatedAt: string;
+  transactions: WalletTransaction[];
+}
+
+export interface DriverPayout {
+  id: string;
+  driverId: string;
+  driverName?: string;
+  amount: number;
+  status: 'pending' | 'approved' | 'paid' | 'rejected';
+  method: 'instapay' | 'vodafone_cash' | 'bank';
+  note: string;
+  createdAt: string;
+  processedAt: string | null;
+}
+
+export interface AppNotification {
+  id: string;
+  userId: string;
+  titleAr: string;
+  titleEn: string;
+  bodyAr: string;
+  bodyEn: string;
+  kind: 'order' | 'wallet' | 'payout' | 'system';
+  orderId: string | null;
+  isRead: boolean;
+  createdAt: string;
+}
+
+export interface ExecutiveAnalytics {
+  totalRevenue: number;
+  totalOrders: number;
+  deliveredOrders: number;
+  pendingPayoutsCount: number;
+  pendingPayoutsAmount: number;
+  totalWalletCirculation: number;
+  activeZonesCount: number;
+  revenueByStore: Array<{
+    storeId: string;
+    nameAr: string;
+    nameEn: string;
+    revenue: number;
+    ordersCount: number;
+  }>;
+  revenueByCategory: Array<{
+    category: StoreCategory;
+    revenue: number;
+    ordersCount: number;
+  }>;
+  paymentBreakdown: Array<{
+    method: PaymentMethod;
+    revenue: number;
+    ordersCount: number;
+  }>;
+  topProducts: Array<{
+    productId: string;
+    nameAr: string;
+    nameEn: string;
+    unitsSold: number;
+    revenue: number;
+  }>;
+  driverLeaderboard: Array<{
+    userId: string;
+    name: string;
+    completedTrips: number;
+    totalEarnings: number;
+    rating: number;
+  }>;
 }
