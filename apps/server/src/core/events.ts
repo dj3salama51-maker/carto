@@ -8,6 +8,7 @@ import type {
   OrderMessage,
   UserPreferences,
   WalletSummary,
+  WalletTopUpRequest,
 } from '@carto/shared';
 
 export interface CartoEvents {
@@ -34,6 +35,7 @@ export interface CartoEvents {
   'wallet:updated': { wallet: WalletSummary };
   'zone:updated': { zone: DeliveryZone | null; deletedZoneId?: string };
   'payout:updated': { payout: DriverPayout };
+  'topup:updated': { topup: WalletTopUpRequest };
 }
 
 export type ExternalEventPublisher = <K extends keyof CartoEvents>(

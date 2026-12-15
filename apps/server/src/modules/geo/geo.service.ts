@@ -197,9 +197,34 @@ export class GeoService {
       excludeSet.add(row.driver_id);
     }
 
-    const eligible = this.listDrivers({ onlineOnly: true, availableOnly: true }).filter(
-      (d) => !excludeSet.has(d.userId)
-    );
+    // Fast bounding-box SQL pre-filter for 100k+ drivers, auto-widening if sparse
+    let nearbyRows: DriverJoinRow[] = [];
+    for (const degDelta of [0.15, 0.5]) {
+      nearbyRows = this.db
+        .prepare(`
+          SELECT d.*, u.name, u.phone, u.email
+          FROM drivers d
+          JOIN users u ON d.user_id = u.id
+          WHERE d.is_online = 1 AND d.is_available = 1
+            AND d.lat BETWEEN ? AND ?
+            AND d.lng BETWEEN ? AND ?
+          LIMIT 250
+        `)
+        .all(
+          storeLoc.lat - degDelta,
+          storeLoc.lat + degDelta,
+          storeLoc.lng - degDelta,
+          storeLoc.lng + degDelta
+        ) as unknown as DriverJoinRow[];
+      if (nearbyRows.length >= 5) break;
+    }
+
+    const candidatesBase =
+      nearbyRows.length > 0
+        ? nearbyRows.map(mapDriverRow)
+        : this.listDrivers({ onlineOnly: true, availableOnly: true });
+
+    const eligible = candidatesBase.filter((d) => !excludeSet.has(d.userId));
 
     // Prioritize drivers actively streaming direct live GPS over stale stored/seed coordinates
     const livePool = eligible.filter((d) => isFreshLiveGps(d));

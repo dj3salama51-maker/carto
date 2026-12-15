@@ -229,10 +229,14 @@ export class OrdersService {
     return row ? mapOrderRow(row) : null;
   }
 
-  listOrdersForStore(storeId: string): Order[] {
+  listOrdersForStore(storeId: string, limit = 50, offset = 0): Order[] {
+    const safeLimit = Math.min(200, Math.max(1, Math.round(limit)));
+    const safeOffset = Math.max(0, Math.round(offset));
     const rows = this.db
-      .prepare(`${this.baseSelectSql()} WHERE o.store_id = ? ORDER BY o.created_at DESC`)
-      .all(storeId) as unknown as OrderJoinedRow[];
+      .prepare(
+        `${this.baseSelectSql()} WHERE o.store_id = ? ORDER BY o.created_at DESC LIMIT ? OFFSET ?`
+      )
+      .all(storeId, safeLimit, safeOffset) as unknown as OrderJoinedRow[];
     return rows.map(mapOrderRow);
   }
 
@@ -240,11 +244,16 @@ export class OrdersService {
     userId: string;
     role: UserRole;
     storeId?: string | null;
+    limit?: number;
+    offset?: number;
   }): Order[] {
+    const safeLimit = Math.min(200, Math.max(1, Math.round(actor.limit ?? 50)));
+    const safeOffset = Math.max(0, Math.round(actor.offset ?? 0));
+
     if (actor.role === 'admin') {
       const rows = this.db
-        .prepare(`${this.baseSelectSql()} ORDER BY o.created_at DESC`)
-        .all() as unknown as OrderJoinedRow[];
+        .prepare(`${this.baseSelectSql()} ORDER BY o.created_at DESC LIMIT ? OFFSET ?`)
+        .all(safeLimit, safeOffset) as unknown as OrderJoinedRow[];
       return rows.map(mapOrderRow);
     }
 
@@ -257,19 +266,23 @@ export class OrdersService {
             .get(actor.userId) as { store_id?: string | null } | undefined
         )?.store_id ??
         null;
-      return sid ? this.listOrdersForStore(sid) : [];
+      return sid ? this.listOrdersForStore(sid, safeLimit, safeOffset) : [];
     }
 
     if (actor.role === 'driver') {
       const rows = this.db
-        .prepare(`${this.baseSelectSql()} WHERE o.driver_id = ? ORDER BY o.created_at DESC`)
-        .all(actor.userId) as unknown as OrderJoinedRow[];
+        .prepare(
+          `${this.baseSelectSql()} WHERE o.driver_id = ? ORDER BY o.created_at DESC LIMIT ? OFFSET ?`
+        )
+        .all(actor.userId, safeLimit, safeOffset) as unknown as OrderJoinedRow[];
       return rows.map(mapOrderRow);
     }
 
     const rows = this.db
-      .prepare(`${this.baseSelectSql()} WHERE o.customer_id = ? ORDER BY o.created_at DESC`)
-      .all(actor.userId) as unknown as OrderJoinedRow[];
+      .prepare(
+        `${this.baseSelectSql()} WHERE o.customer_id = ? ORDER BY o.created_at DESC LIMIT ? OFFSET ?`
+      )
+      .all(actor.userId, safeLimit, safeOffset) as unknown as OrderJoinedRow[];
     return rows.map(mapOrderRow);
   }
 
@@ -296,6 +309,9 @@ export class OrdersService {
     if (!store) {
       throw new Error('Store not found');
     }
+    if (store.is_open !== 1) {
+      throw new Error('Store is currently closed and not accepting orders');
+    }
     if (input.items.length === 0) {
       throw new Error('Order must contain at least one item');
     }
@@ -315,6 +331,9 @@ export class OrdersService {
       const product = productMap.get(reqItem.productId);
       if (!product) {
         throw new Error(`Product ${reqItem.productId} not found in store`);
+      }
+      if (product.is_available !== 1) {
+        throw new Error(`Product ${product.name_en} is currently unavailable`);
       }
       const tags = JSON.parse(product.tags_json) as string[];
       subtotal += product.price * reqItem.quantity;
@@ -653,6 +672,11 @@ export class OrdersService {
       if (order.customerId !== actor.userId || nextStatus !== 'cancelled') {
         throw new Error('Customers can only cancel their own active orders');
       }
+      if (!['pending', 'assigned'].includes(order.status)) {
+        throw new Error(
+          'Order is already being prepared or on the way and cannot be cancelled by customer'
+        );
+      }
     } else if (actor.role === 'driver') {
       if (order.driverId !== actor.userId) {
         throw new Error('Order is not assigned to this driver');
@@ -703,16 +727,25 @@ export class OrdersService {
 
       if (order.driverId) {
         const driverCredit = order.deliveryFee + (order.tipAmount ?? 0);
+        const remainingActive = (
+          this.db
+            .prepare(`
+              SELECT COUNT(*) AS count FROM orders
+              WHERE driver_id = ? AND id != ?
+                AND status IN ('assigned', 'accepted', 'preparing', 'picked_up', 'on_the_way')
+            `)
+            .get(order.driverId, orderId) as { count: number }
+        ).count;
         this.db
           .prepare(`
             UPDATE drivers
-            SET is_available = 1,
+            SET is_available = ?,
                 completed_trips = completed_trips + 1,
                 total_earnings = total_earnings + ?,
                 updated_at = ?
             WHERE user_id = ?
           `)
-          .run(driverCredit, now, order.driverId);
+          .run(remainingActive === 0 ? 1 : 0, driverCredit, now, order.driverId);
 
         const driverProfile = this.geoService.getDriverProfile(order.driverId);
         if (driverProfile) {
@@ -721,7 +754,18 @@ export class OrdersService {
       }
     } else if (nextStatus === 'cancelled') {
       if (order.driverId) {
-        this.geoService.updateDriverDuty(order.driverId, { isAvailable: true });
+        const remainingActive = (
+          this.db
+            .prepare(`
+              SELECT COUNT(*) AS count FROM orders
+              WHERE driver_id = ? AND id != ?
+                AND status IN ('assigned', 'accepted', 'preparing', 'picked_up', 'on_the_way')
+            `)
+            .get(order.driverId, orderId) as { count: number }
+        ).count;
+        if (remainingActive === 0) {
+          this.geoService.updateDriverDuty(order.driverId, { isAvailable: true });
+        }
       }
       if (order.paymentMethod === 'wallet' && this.walletService && order.total > 0) {
         this.walletService.refundForOrder(order.customerId, order.total, orderId);

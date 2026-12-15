@@ -54,6 +54,7 @@ import {
   type OrderMessage,
   type OrderStatus,
   type PaymentMethod,
+  type PaymentReceivingConfig,
   type Product,
   type PromoCode,
   type SavedAddress,
@@ -63,6 +64,7 @@ import {
   type UserPreferences,
   type UserProfile,
   type WalletSummary,
+  type WalletTopUpRequest,
 } from '@carto/shared';
 import { apiRequest } from './api';
 import { InstallAppButton } from './components/InstallAppButton';
@@ -71,6 +73,7 @@ import {
   type ActiveDeliveryLocation,
 } from './components/AddressPickerModal';
 import { CartoMap, type MapMarker } from './components/CartoMap';
+import { FloatingAIRobot } from './components/FloatingAIRobot';
 import { OrderChatDrawer } from './components/OrderChatDrawer';
 import { getText } from './i18n';
 
@@ -238,10 +241,23 @@ export default function App() {
   const [activeZone, setActiveZone] = useState<DeliveryZone | null>(null);
   const [orderNotes, setOrderNotes] = useState('');
 
-  // Phase 3: Wallet, Loyalty & Notifications
+  // Phase 3 & Production: Wallet, Real Top-Up Requests, Loyalty & Notifications
   const [wallet, setWallet] = useState<WalletSummary | null>(null);
   const [walletModalOpen, setWalletModalOpen] = useState(false);
   const [walletBusy, setWalletBusy] = useState(false);
+  const [paymentConfig, setPaymentConfig] = useState<PaymentReceivingConfig | null>(null);
+  const [topupRequests, setTopupRequests] = useState<WalletTopUpRequest[]>([]);
+  const [topupForm, setTopupForm] = useState<{
+    amount: string;
+    method: 'instapay' | 'vodafone_cash' | 'orange_cash' | 'etisalat_cash' | 'bank';
+    referenceCode: string;
+    senderInfo: string;
+  }>({
+    amount: '',
+    method: 'instapay',
+    referenceCode: '',
+    senderInfo: '',
+  });
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [unreadNotifs, setUnreadNotifs] = useState(0);
   const [notifOpen, setNotifOpen] = useState(false);
@@ -384,7 +400,7 @@ export default function App() {
   const loadUserWorkspace = useCallback(async () => {
     if (!token) return;
     try {
-      const [meRes, prefsRes, addrRes, ordersRes, favRes, walletRes, notifRes] =
+      const [meRes, prefsRes, addrRes, ordersRes, favRes, walletRes, notifRes, payCfgRes, topupReqRes] =
         await Promise.all([
           apiRequest<{ user: UserProfile }>('/api/auth/me', {}, token),
           apiRequest<{ preferences: UserPreferences }>('/api/preferences', {}, token),
@@ -399,9 +415,21 @@ export default function App() {
             {},
             token
           ).catch(() => ({ notifications: [], unreadCount: 0 })),
+          apiRequest<{ config: PaymentReceivingConfig }>(
+            '/api/wallet/payment-config',
+            {},
+            token
+          ).catch(() => ({ config: null })),
+          apiRequest<{ requests: WalletTopUpRequest[] }>(
+            '/api/wallet/topup-requests',
+            {},
+            token
+          ).catch(() => ({ requests: [] })),
         ]);
       setUser(meRes.user);
       if (walletRes.wallet) setWallet(walletRes.wallet);
+      if (payCfgRes.config) setPaymentConfig(payCfgRes.config);
+      setTopupRequests(topupReqRes.requests);
       setNotifications(notifRes.notifications);
       setUnreadNotifs(notifRes.unreadCount);
       if (
@@ -593,6 +621,26 @@ export default function App() {
     socket.on('wallet:updated', (updatedWallet: WalletSummary) => {
       setWallet(updatedWallet);
     });
+    socket.on('topup:updated', ({ topup }: { topup: WalletTopUpRequest }) => {
+      setTopupRequests((prev) =>
+        prev.some((r) => r.id === topup.id)
+          ? prev.map((r) => (r.id === topup.id ? topup : r))
+          : [topup, ...prev]
+      );
+      if (topup.status === 'approved') {
+        showToastRef.current(
+          langRef.current === 'ar'
+            ? `✅ تم اعتماد شحن محفظتك بمبلغ ${topup.amount} ج.م`
+            : `✅ Wallet top-up of ${topup.amount} EGP approved`
+        );
+      } else if (topup.status === 'rejected') {
+        showToastRef.current(
+          langRef.current === 'ar'
+            ? `❌ تم رفض طلب الشحن (${topup.referenceCode})`
+            : `❌ Top-up request rejected (${topup.referenceCode})`
+        );
+      }
+    });
     socket.on('notification:new', (notif: AppNotification) => {
       setNotifications((prev) =>
         prev.some((n) => n.id === notif.id) ? prev : [notif, ...prev].slice(0, 30)
@@ -738,30 +786,6 @@ export default function App() {
     }
   };
 
-  const handleDemoLogin = async () => {
-    setAuthError('');
-    setAuthLoading(true);
-    try {
-      const res = await apiRequest<{ token: string; user: UserProfile }>(
-        '/api/auth/login',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            email: 'customer@carto.app',
-            password: 'carto123',
-          }),
-        }
-      );
-      localStorage.setItem('carto_customer_token', res.token);
-      setToken(res.token);
-      setUser(res.user);
-    } catch (err) {
-      setAuthError((err as Error).message);
-    } finally {
-      setAuthLoading(false);
-    }
-  };
-
   const handleLogout = () => {
     localStorage.removeItem('carto_customer_token');
     setToken(null);
@@ -836,23 +860,6 @@ export default function App() {
       }
       return next;
     });
-  };
-
-  const handleRelocateDemo = async (lat: number, lng: number) => {
-    await apiRequest(
-      '/api/geo/relocate-demo-fleet',
-      {
-        method: 'POST',
-        body: JSON.stringify({ lat, lng }),
-      },
-      token
-    );
-    await loadCatalogAndRecs();
-    showToast(
-      lang === 'ar'
-        ? 'تم نقل المتاجر والدليفري التجريبي حول موقعك!'
-        : 'Demo stores & riders relocated around you!'
-    );
   };
 
   const handleSendAI = async (customText?: string) => {
@@ -1230,15 +1237,6 @@ export default function App() {
           </form>
 
           <button
-            onClick={handleDemoLogin}
-            disabled={authLoading}
-            className="w-full py-3.5 rounded-xl bg-gradient-to-r from-[#111834] to-violet-700 hover:from-[#1E1B4B] hover:to-violet-800 text-white font-extrabold shadow-md transition flex items-center justify-center gap-2 text-sm"
-          >
-            <Sparkles className="w-4 h-4 text-violet-300" />
-            {t.demoLogin}
-          </button>
-
-          <button
             type="button"
             onClick={() => setAuthMode(authMode === 'login' ? 'register' : 'login')}
             className="w-full text-center text-sm text-violet-700 font-bold hover:underline"
@@ -1262,20 +1260,43 @@ export default function App() {
     cartSubtotal + surgedDeliveryFee + tipAmount - (appliedPromo?.discountAmount ?? 0)
   );
 
-  const handleWalletTopUp = async (amount: number) => {
+  const handleSubmitTopUpRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
     if (!token) return;
-    setWalletBusy(true);
-    try {
-      const res = await apiRequest<{ wallet: WalletSummary }>(
-        '/api/wallet/topup',
-        { method: 'POST', body: JSON.stringify({ amount }) },
-        token
-      );
-      setWallet(res.wallet);
+    const amt = Number(topupForm.amount);
+    if (!amt || amt <= 0) {
+      showToast(lang === 'ar' ? 'أدخل مبلغ شحن صحيح' : 'Enter a valid amount');
+      return;
+    }
+    if (!topupForm.referenceCode.trim() || !topupForm.senderInfo.trim()) {
       showToast(
         lang === 'ar'
-          ? `تم شحن المحفظة بمبلغ ${amount} ج.م 💳`
-          : `Wallet topped up +${amount} EGP!`
+          ? 'أدخل رقم المرجع ورقم/اسم المحوِّل لتأكيد التحويل'
+          : 'Enter transfer reference & sender account'
+      );
+      return;
+    }
+    setWalletBusy(true);
+    try {
+      const res = await apiRequest<{ request: WalletTopUpRequest }>(
+        '/api/wallet/topup-request',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            amount: amt,
+            method: topupForm.method,
+            referenceCode: topupForm.referenceCode.trim(),
+            senderInfo: topupForm.senderInfo.trim(),
+          }),
+        },
+        token
+      );
+      setTopupRequests((prev) => [res.request, ...prev]);
+      setTopupForm((f) => ({ ...f, amount: '', referenceCode: '' }));
+      showToast(
+        lang === 'ar'
+          ? 'تم إرسال طلب الشحن للإدارة وسيُضاف الرصيد فور مراجعة التحويل ✅'
+          : 'Top-up verification request sent! Balance will credit after approval ✅'
       );
     } catch (err) {
       showToast((err as Error).message);
@@ -3036,7 +3057,6 @@ export default function App() {
             setSavedAddresses((prev) => [saved, ...prev]);
             showToast(lang === 'ar' ? 'تم حفظ العنوان' : 'Address saved');
           }}
-          onRelocateDemo={handleRelocateDemo}
         />
       )}
 
@@ -3107,22 +3127,171 @@ export default function App() {
               </div>
             </div>
 
-            <div className="space-y-2">
-              <div className="text-xs font-extrabold text-slate-700">
-                {lang === 'ar' ? 'شحن سريع للمحفظة:' : 'Quick Top-Up:'}
+            <div className="space-y-3 bg-slate-50 border border-slate-200 rounded-2xl p-3.5">
+              <div className="text-xs font-extrabold text-slate-900">
+                {lang === 'ar'
+                  ? 'شحن المحفظة بتحويل فعلي (مراجعة فورية):'
+                  : 'Real-Money Wallet Top-Up (Transfer Verification):'}
               </div>
-              <div className="grid grid-cols-4 gap-2">
-                {[50, 100, 250, 500].map((amt) => (
-                  <button
-                    key={amt}
-                    disabled={walletBusy}
-                    onClick={() => handleWalletTopUp(amt)}
-                    className="py-2 rounded-xl bg-violet-50 hover:bg-violet-100 text-violet-800 border border-violet-200 text-xs font-extrabold"
+
+              {paymentConfig && (
+                <div className="text-[11px] bg-white border border-violet-200 rounded-xl p-2.5 space-y-1 text-slate-700">
+                  {paymentConfig.instapayHandle && (
+                    <div>
+                      <span className="font-bold text-violet-700">InstaPay: </span>
+                      <span dir="ltr" className="font-mono font-bold">
+                        {paymentConfig.instapayHandle}
+                      </span>
+                    </div>
+                  )}
+                  {paymentConfig.vodafoneCashNumber && (
+                    <div>
+                      <span className="font-bold text-rose-700">Vodafone Cash: </span>
+                      <span dir="ltr" className="font-mono font-bold">
+                        {paymentConfig.vodafoneCashNumber}
+                      </span>
+                    </div>
+                  )}
+                  {paymentConfig.bankAccountInfo && (
+                    <div>
+                      <span className="font-bold text-slate-800">
+                        {lang === 'ar' ? 'حساب بنكي: ' : 'Bank: '}
+                      </span>
+                      <span className="font-semibold">
+                        {paymentConfig.bankAccountInfo}
+                      </span>
+                    </div>
+                  )}
+                  {!paymentConfig.instapayHandle &&
+                    !paymentConfig.vodafoneCashNumber &&
+                    !paymentConfig.bankAccountInfo && (
+                      <div className="text-amber-700 font-semibold">
+                        {lang === 'ar'
+                          ? 'يرجى التواصل مع الإدارة لتفعيل بيانات حسابات الاستلام في الإعدادات.'
+                          : 'Receiving accounts are not configured yet in Admin Settings.'}
+                      </div>
+                    )}
+                </div>
+              )}
+
+              <form onSubmit={handleSubmitTopUpRequest} className="space-y-2">
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="number"
+                    min={paymentConfig?.minTopUpEgp ?? 20}
+                    step="1"
+                    required
+                    placeholder={
+                      lang === 'ar'
+                        ? `المبلغ (حد أدنى ${paymentConfig?.minTopUpEgp ?? 20})`
+                        : `Amount (min ${paymentConfig?.minTopUpEgp ?? 20})`
+                    }
+                    value={topupForm.amount}
+                    onChange={(e) =>
+                      setTopupForm((f) => ({ ...f, amount: e.target.value }))
+                    }
+                    className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-violet-500"
+                  />
+                  <select
+                    value={topupForm.method}
+                    onChange={(e) =>
+                      setTopupForm((f) => ({
+                        ...f,
+                        method: e.target.value as typeof f.method,
+                      }))
+                    }
+                    className="px-2.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold focus:outline-none focus:ring-2 focus:ring-violet-500"
                   >
-                    +{amt}
-                  </button>
-                ))}
-              </div>
+                    <option value="instapay">InstaPay</option>
+                    <option value="vodafone_cash">Vodafone Cash</option>
+                    <option value="orange_cash">Orange Cash</option>
+                    <option value="etisalat_cash">Etisalat Cash</option>
+                    <option value="bank">
+                      {lang === 'ar' ? 'تحويل بنكي' : 'Bank Transfer'}
+                    </option>
+                  </select>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    required
+                    placeholder={
+                      lang === 'ar' ? 'رقم مرجع العملية / التحويل' : 'Transfer Ref Code'
+                    }
+                    value={topupForm.referenceCode}
+                    onChange={(e) =>
+                      setTopupForm((f) => ({ ...f, referenceCode: e.target.value }))
+                    }
+                    className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-violet-500"
+                  />
+                  <input
+                    type="text"
+                    required
+                    placeholder={
+                      lang === 'ar' ? 'رقمك / حساب المحول منه' : 'Sender Phone / Handle'
+                    }
+                    value={topupForm.senderInfo}
+                    onChange={(e) =>
+                      setTopupForm((f) => ({ ...f, senderInfo: e.target.value }))
+                    }
+                    className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-violet-500"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={walletBusy}
+                  className="w-full py-2.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-extrabold text-xs disabled:opacity-50 transition"
+                >
+                  {lang === 'ar'
+                    ? 'إرسال طلب تأكيد الشحن'
+                    : 'Submit Transfer Confirmation'}
+                </button>
+              </form>
+
+              {topupRequests.length > 0 && (
+                <div className="space-y-1.5 pt-1">
+                  <div className="text-[11px] font-bold text-slate-600">
+                    {lang === 'ar' ? 'طلبات الشحن الأخيرة:' : 'Recent Top-Up Requests:'}
+                  </div>
+                  <div className="space-y-1 max-h-28 overflow-y-auto">
+                    {topupRequests.slice(0, 5).map((req) => (
+                      <div
+                        key={req.id}
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-[11px]"
+                      >
+                        <div className="truncate">
+                          <span className="font-bold">{req.amount} EGP</span> •{' '}
+                          <span className="font-mono">{req.referenceCode}</span>
+                          {req.adminNote && (
+                            <span className="text-slate-500"> — {req.adminNote}</span>
+                          )}
+                        </div>
+                        <span
+                          className={`shrink-0 px-2 py-0.5 rounded-full font-bold text-[10px] ${
+                            req.status === 'approved'
+                              ? 'bg-emerald-100 text-emerald-700'
+                              : req.status === 'rejected'
+                              ? 'bg-rose-100 text-rose-700'
+                              : 'bg-amber-100 text-amber-700'
+                          }`}
+                        >
+                          {req.status === 'approved'
+                            ? lang === 'ar'
+                              ? 'مقبول'
+                              : 'Approved'
+                            : req.status === 'rejected'
+                            ? lang === 'ar'
+                              ? 'مرفوض'
+                              : 'Rejected'
+                            : lang === 'ar'
+                            ? 'قيد المراجعة'
+                            : 'Pending'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
             <button
@@ -3168,6 +3337,73 @@ export default function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Floating AI Robot Assistant */}
+      {token && user && (
+        <FloatingAIRobot
+          lang={lang}
+          token={token}
+          lat={gps.lat}
+          lng={gps.lng}
+          activeAddressText={gps.address}
+          onAddProduct={(product, store) => addProductToCart(product, store)}
+          onApplyBundle={async (bundle, suggestions) => {
+            if (!bundle.storeId || bundle.items.length === 0) return;
+            const resolvedStore =
+              suggestions?.[0]?.store ??
+              stores.find((s) => s.id === bundle.storeId) ??
+              null;
+            const entries: CartEntry[] = [];
+            for (const item of bundle.items) {
+              const found = suggestions?.find((s) => s.product.id === item.productId);
+              if (found) {
+                entries.push({ product: found.product, quantity: item.quantity });
+              }
+            }
+            if (entries.length === 0) {
+              try {
+                const storeRes = await apiRequest<{
+                  store: Store;
+                  products: Product[];
+                }>(`/api/stores/${bundle.storeId}?lat=${gps.lat}&lng=${gps.lng}`, {}, token);
+                for (const item of bundle.items) {
+                  const match = storeRes.products.find(
+                    (p) => p.id === item.productId && p.isAvailable
+                  );
+                  if (match) entries.push({ product: match, quantity: item.quantity });
+                }
+                if (entries.length > 0) {
+                  setCartStore(storeRes.store);
+                  setCartItems(entries);
+                  setAiAssistedOrder(true);
+                  setAppliedPromo(null);
+                  setTab('cart');
+                  showToast(
+                    lang === 'ar'
+                      ? 'تم تجهيز طلبك الذكي في السلة!'
+                      : 'AI order built and added to cart!'
+                  );
+                  return;
+                }
+              } catch {
+                // fallback handled below
+              }
+            }
+            if (resolvedStore && entries.length > 0) {
+              setCartStore(resolvedStore);
+              setCartItems(entries);
+              setAiAssistedOrder(true);
+              setAppliedPromo(null);
+              setTab('cart');
+              showToast(
+                lang === 'ar'
+                  ? 'تم تجهيز طلبك الذكي في السلة!'
+                  : 'AI order built and added to cart!'
+              );
+            }
+          }}
+        />
       )}
 
       {/* Mobile Bottom Navigation */}

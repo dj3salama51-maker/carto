@@ -11,7 +11,6 @@ import {
   Plus,
   Power,
   RefreshCw,
-  Sparkles,
   Store as StoreIcon,
   UtensilsCrossed,
 } from 'lucide-react';
@@ -351,17 +350,11 @@ export default function App() {
             </button>
           </form>
 
-          <button
-            type="button"
-            disabled={authLoading}
-            onClick={() => login('merchant@carto.app', 'carto123')}
-            className="w-full py-3 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-slate-950 font-extrabold text-xs flex items-center justify-center gap-2 shadow"
-          >
-            <Sparkles className="w-4 h-4" />
+          <p className="text-[11px] text-slate-400 text-center">
             {lang === 'ar'
-              ? 'دخول تجريبي فوري (مشويات النيل - Nile Grill)'
-              : 'Instant Demo Login (Nile Grill)'}
-          </button>
+              ? 'يتم إنشاء حسابات المتاجر وتفعيلها عبر لوحة إدارة كارتو.'
+              : 'Merchant accounts are provisioned by Carto Operations.'}
+          </p>
 
           <div className="pt-2 border-t border-white/10">
             <InstallAppButton lang={lang} variant="auth" />

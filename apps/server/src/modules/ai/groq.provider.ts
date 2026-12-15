@@ -1,0 +1,60 @@
+import type { AIChatResponse } from '@carto/shared';
+import { config } from '../../core/config.js';
+import { AIProviderError, type AIContext, type AIProvider } from './ai.provider.js';
+import { applyStructuredLLMOutput, buildGroundedAIPrompt } from './aiCatalogHelper.js';
+import { LocalSmartAIProvider } from './local.provider.js';
+
+export class GroqAIProvider implements AIProvider {
+  readonly name = 'groq' as const;
+  private readonly fallback = new LocalSmartAIProvider();
+
+  async assistOrder(ctx: AIContext): Promise<AIChatResponse> {
+    const apiKey = ctx.runtimeCredentials?.apiKey || config.groqApiKey;
+    const model = ctx.runtimeCredentials?.model || config.groqModel;
+
+    if (!apiKey) {
+      if (ctx.runtimeCredentials) {
+        throw new AIProviderError('Groq API key missing', 400, false);
+      }
+      return this.fallback.assistOrder(ctx);
+    }
+
+    const baseline = await this.fallback.assistOrder(ctx);
+    const prompt = buildGroundedAIPrompt(ctx, baseline);
+
+    const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      signal: AbortSignal.timeout(12_000),
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        temperature: 0.3,
+        messages: [
+          {
+            role: 'system',
+            content: 'You are Carto AI Robot. Always respond strictly in valid JSON matching the requested schema.',
+          },
+          { role: 'user', content: prompt },
+        ],
+      }),
+    });
+
+    if (!response.ok) {
+      const errText = await response.text().catch(() => '');
+      throw new AIProviderError(
+        `Groq HTTP ${response.status}: ${errText.slice(0, 140)}`,
+        response.status,
+        response.status === 429
+      );
+    }
+
+    const data = (await response.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    const rawText = data.choices?.[0]?.message?.content?.trim() ?? '';
+    return applyStructuredLLMOutput(rawText, 'groq', ctx, baseline);
+  }
+}

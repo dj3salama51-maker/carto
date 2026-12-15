@@ -7,7 +7,6 @@ import {
   MapPin,
   Search,
   Sparkles,
-  Truck,
   X,
 } from 'lucide-react';
 import type {
@@ -35,7 +34,6 @@ interface AddressPickerModalProps {
   onClose: () => void;
   onConfirm: (next: ActiveDeliveryLocation) => void;
   onAddressSaved: (saved: SavedAddress) => void;
-  onRelocateDemo: (lat: number, lng: number) => Promise<void>;
 }
 
 export function AddressPickerModal({
@@ -47,7 +45,6 @@ export function AddressPickerModal({
   onClose,
   onConfirm,
   onAddressSaved,
-  onRelocateDemo,
 }: AddressPickerModalProps) {
   const [draft, setDraft] = useState<ActiveDeliveryLocation>(current);
   const [searchTerm, setSearchTerm] = useState('');
@@ -55,7 +52,6 @@ export function AddressPickerModal({
   const [searching, setSearching] = useState(false);
   const [reversing, setReversing] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [relocating, setRelocating] = useState(false);
   const [labelChoice, setLabelChoice] = useState(current.label || (lang === 'ar' ? 'المنزل' : 'Home'));
 
   useEffect(() => {
@@ -171,15 +167,6 @@ export function AddressPickerModal({
     }
   };
 
-  const handleRelocate = async () => {
-    setRelocating(true);
-    try {
-      await onRelocateDemo(draft.lat, draft.lng);
-    } finally {
-      setRelocating(false);
-    }
-  };
-
   if (!open) return null;
 
   return (
@@ -250,7 +237,7 @@ export function AddressPickerModal({
         </div>
 
         {/* Action Buttons */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <div className="grid grid-cols-1 gap-2">
           <button
             type="button"
             onClick={handleDetectRealGps}
@@ -258,19 +245,6 @@ export function AddressPickerModal({
           >
             <Compass className="w-4 h-4" />
             {lang === 'ar' ? 'تحديد موقعي الحالي (GPS)' : 'Use My Real GPS'}
-          </button>
-          <button
-            type="button"
-            onClick={handleRelocate}
-            disabled={relocating}
-            className="py-2.5 px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm disabled:opacity-60"
-          >
-            <Truck className="w-4 h-4" />
-            {relocating
-              ? '...'
-              : lang === 'ar'
-              ? 'نقل المتاجر والدليفري التجريبي حول هذا الموقع'
-              : 'Move Demo Stores & Riders Here'}
           </button>
         </div>
 

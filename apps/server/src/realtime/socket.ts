@@ -152,5 +152,10 @@ export function attachSocketServer(
     io.to(`driver:${payout.driverId}`).emit('payout:updated', payout);
   });
 
+  events.on('topup:updated', ({ topup }) => {
+    io.to('admin').emit('topup:updated', topup);
+    io.to(`user:${topup.userId}`).emit('topup:updated', topup);
+  });
+
   return io;
 }

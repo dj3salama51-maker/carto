@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { io } from 'socket.io-client';
 import {
   Activity,
+  AlertTriangle,
   BarChart3,
   Bot,
   CheckCircle2,
@@ -10,9 +11,11 @@ import {
   Edit3,
   ExternalLink,
   Eye,
+  KeyRound,
   Languages,
   Layers,
   Loader2,
+  Lock,
   LogOut,
   Map as MapIcon,
   MapPin,
@@ -22,6 +25,7 @@ import {
   Radio,
   RefreshCw,
   Search,
+  Settings,
   ShieldCheck,
   ShoppingBag,
   Sparkles,
@@ -38,6 +42,8 @@ import {
   ORDER_STATUS_LABELS,
   STORE_CATEGORY_LABELS,
   VEHICLE_LABELS,
+  type AIApiKeyRecord,
+  type AIProviderType,
   type DeliveryZone,
   type DriverMatchCandidate,
   type DriverPayout,
@@ -47,6 +53,7 @@ import {
   type LanguageCode,
   type Order,
   type OrderMessage,
+  type PaymentReceivingConfig,
   type Product,
   type PromoCode,
   type Store,
@@ -54,6 +61,7 @@ import {
   type SystemMetrics,
   type UserProfile,
   type VehicleType,
+  type WalletTopUpRequest,
 } from '@carto/shared';
 import { apiRequest } from './api';
 import { CartoMap, type MapMarker } from './components/CartoMap';
@@ -68,7 +76,8 @@ type AdminTab =
   | 'zones'
   | 'analytics'
   | 'promos'
-  | 'architecture';
+  | 'architecture'
+  | 'settings';
 
 const SOCKET_URL = import.meta.env.VITE_API_URL ?? '';
 
@@ -86,8 +95,8 @@ export default function App() {
   const [adminUser, setAdminUser] = useState<UserProfile | null>(null);
   const [tab, setTab] = useState<AdminTab>('overview');
 
-  const [email, setEmail] = useState('admin@carto.app');
-  const [password, setPassword] = useState('carto123');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [authError, setAuthError] = useState('');
 
   const [metrics, setMetrics] = useState<SystemMetrics | null>(null);
@@ -110,6 +119,42 @@ export default function App() {
   });
   const [eventLogs, setEventLogs] = useState<LiveEventLog[]>([]);
   const [toast, setToast] = useState<string | null>(null);
+
+  // Production Settings: Multi-API AI Key Pool, Top-Up Queue, Receiving Config, Merchants & Security
+  const [aiKeys, setAiKeys] = useState<AIApiKeyRecord[]>([]);
+  const [aiKeyForm, setAiKeyForm] = useState<{
+    label: string;
+    provider: AIProviderType;
+    apiKey: string;
+    model: string;
+    priority: number;
+  }>({
+    label: '',
+    provider: 'gemini',
+    apiKey: '',
+    model: '',
+    priority: 1,
+  });
+  const [testingKeyId, setTestingKeyId] = useState<string | null>(null);
+  const [topupRequests, setTopupRequests] = useState<WalletTopUpRequest[]>([]);
+  const [paymentConfigForm, setPaymentConfigForm] = useState({
+    instapayHandle: '',
+    vodafoneCashNumber: '',
+    bankAccountInfo: '',
+    minTopUpEgp: 20,
+  });
+  const [merchantForm, setMerchantForm] = useState({
+    name: '',
+    email: '',
+    password: '',
+    phone: '+2010',
+    storeId: '',
+  });
+  const [passwordForm, setPasswordForm] = useState({
+    currentPassword: '',
+    newPassword: '',
+  });
+  const [purgingDemo, setPurgingDemo] = useState(false);
 
   // Filters
   const [storeSearch, setStoreSearch] = useState('');
@@ -230,6 +275,9 @@ export default function App() {
         zonesRes,
         analyticsRes,
         payoutsRes,
+        aiKeysRes,
+        topupsRes,
+        payConfigRes,
       ] = await Promise.all([
         apiRequest<{ user: UserProfile }>('/api/auth/me', {}, token),
         apiRequest<{ metrics: SystemMetrics }>('/api/admin/metrics', {}, token),
@@ -249,6 +297,19 @@ export default function App() {
         apiRequest<{ payouts: DriverPayout[] }>('/api/admin/payouts', {}, token).catch(
           () => ({ payouts: [] })
         ),
+        apiRequest<{ keys: AIApiKeyRecord[] }>('/api/admin/ai-keys', {}, token).catch(
+          () => ({ keys: [] })
+        ),
+        apiRequest<{ requests: WalletTopUpRequest[] }>(
+          '/api/admin/topups',
+          {},
+          token
+        ).catch(() => ({ requests: [] })),
+        apiRequest<{ config: PaymentReceivingConfig }>(
+          '/api/wallet/payment-config',
+          {},
+          token
+        ).catch(() => ({ config: null })),
       ]);
       setAdminUser(meRes.user);
       setMetrics(metricsRes.metrics);
@@ -260,6 +321,16 @@ export default function App() {
       setZones(zonesRes.zones);
       if (analyticsRes.analytics) setAnalytics(analyticsRes.analytics);
       setPayouts(payoutsRes.payouts);
+      setAiKeys(aiKeysRes.keys);
+      setTopupRequests(topupsRes.requests);
+      if (payConfigRes.config) {
+        setPaymentConfigForm({
+          instapayHandle: payConfigRes.config.instapayHandle,
+          vodafoneCashNumber: payConfigRes.config.vodafoneCashNumber,
+          bankAccountInfo: payConfigRes.config.bankAccountInfo,
+          minTopUpEgp: payConfigRes.config.minTopUpEgp,
+        });
+      }
     } catch {
       localStorage.removeItem('carto_admin_token');
       setToken(null);
@@ -336,6 +407,14 @@ export default function App() {
     socket.on('payout:updated', (payout: DriverPayout) => {
       setPayouts((prev) => [payout, ...prev.filter((p) => p.id !== payout.id)]);
       pushEvent(`💸 Payout ${payout.id}: ${payout.status}`);
+    });
+
+    socket.on('topup:updated', ({ topup }: { topup: WalletTopUpRequest }) => {
+      setTopupRequests((prev) => [
+        topup,
+        ...prev.filter((t) => t.id !== topup.id),
+      ]);
+      pushEvent(`💳 Top-up ${topup.id}: ${topup.status} (${topup.amount} EGP)`);
     });
 
     return () => {
@@ -950,6 +1029,211 @@ export default function App() {
     }
   };
 
+  const handleAddAiKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token) return;
+    try {
+      const res = await apiRequest<{ key: AIApiKeyRecord }>(
+        '/api/admin/ai-keys',
+        { method: 'POST', body: JSON.stringify(aiKeyForm) },
+        token
+      );
+      setAiKeys((prev) => [...prev, res.key]);
+      setAiKeyForm({
+        label: '',
+        provider: aiKeyForm.provider,
+        apiKey: '',
+        model: '',
+        priority: 1,
+      });
+      loadAll();
+      showToast(
+        lang === 'ar'
+          ? 'تمت إضافة مفتاح AI وتفعيله في الموزّع بنجاح!'
+          : 'AI API Key added to load balancer!'
+      );
+    } catch (err) {
+      showToast((err as Error).message);
+    }
+  };
+
+  const handleToggleAiKey = async (
+    id: string,
+    patch: { isActive?: boolean; clearCooldown?: boolean }
+  ) => {
+    if (!token) return;
+    try {
+      const res = await apiRequest<{ key: AIApiKeyRecord }>(
+        `/api/admin/ai-keys/${id}`,
+        { method: 'PATCH', body: JSON.stringify(patch) },
+        token
+      );
+      setAiKeys((prev) => prev.map((k) => (k.id === id ? res.key : k)));
+      showToast(lang === 'ar' ? 'تم تحديث حالة المفتاح' : 'AI key updated');
+    } catch (err) {
+      showToast((err as Error).message);
+    }
+  };
+
+  const handleTestAiKey = async (id: string) => {
+    if (!token) return;
+    setTestingKeyId(id);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        latencyMs: number;
+        message: string;
+      }>(`/api/admin/ai-keys/${id}/test`, { method: 'POST' }, token);
+      loadAll();
+      showToast(
+        res.ok
+          ? lang === 'ar'
+            ? `✅ الاتصال ناجح (${res.latencyMs}ms)`
+            : `✅ Key healthy (${res.latencyMs}ms)`
+          : `❌ ${res.message}`
+      );
+    } catch (err) {
+      showToast((err as Error).message);
+    } finally {
+      setTestingKeyId(null);
+    }
+  };
+
+  const handleDeleteAiKey = async (id: string) => {
+    if (!token) return;
+    try {
+      await apiRequest(`/api/admin/ai-keys/${id}`, { method: 'DELETE' }, token);
+      setAiKeys((prev) => prev.filter((k) => k.id !== id));
+      showToast(lang === 'ar' ? 'تم حذف المفتاح' : 'AI key deleted');
+    } catch (err) {
+      showToast((err as Error).message);
+    }
+  };
+
+  const handleTopUpDecision = async (
+    id: string,
+    status: 'approved' | 'rejected'
+  ) => {
+    if (!token) return;
+    const adminNote =
+      status === 'rejected'
+        ? window.prompt(
+            lang === 'ar' ? 'سبب الرفض (اختياري):' : 'Rejection reason (optional):'
+          ) ?? ''
+        : '';
+    try {
+      const res = await apiRequest<{ request: WalletTopUpRequest }>(
+        `/api/admin/topups/${id}`,
+        { method: 'PATCH', body: JSON.stringify({ status, adminNote }) },
+        token
+      );
+      setTopupRequests((prev) =>
+        prev.map((r) => (r.id === id ? res.request : r))
+      );
+      loadAll();
+      showToast(
+        status === 'approved'
+          ? lang === 'ar'
+            ? '✅ تم اعتماد الشحن وإضافة الرصيد لمحفظة العميل'
+            : '✅ Top-up approved & wallet credited'
+          : lang === 'ar'
+          ? 'تم رفض طلب الشحن'
+          : 'Top-up rejected'
+      );
+    } catch (err) {
+      showToast((err as Error).message);
+    }
+  };
+
+  const handleSavePaymentConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token) return;
+    try {
+      await apiRequest(
+        '/api/admin/payment-config',
+        { method: 'PUT', body: JSON.stringify(paymentConfigForm) },
+        token
+      );
+      showToast(
+        lang === 'ar'
+          ? 'تم حفظ بيانات حسابات استلام التحويلات'
+          : 'Payment receiving settings saved'
+      );
+    } catch (err) {
+      showToast((err as Error).message);
+    }
+  };
+
+  const handleCreateMerchant = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token) return;
+    try {
+      await apiRequest(
+        '/api/admin/merchants',
+        { method: 'POST', body: JSON.stringify(merchantForm) },
+        token
+      );
+      setMerchantForm({
+        name: '',
+        email: '',
+        password: '',
+        phone: '+2010',
+        storeId: '',
+      });
+      showToast(
+        lang === 'ar'
+          ? 'تم إنشاء حساب التاجر بنجاح!'
+          : 'Merchant account created!'
+      );
+    } catch (err) {
+      showToast((err as Error).message);
+    }
+  };
+
+  const handleChangeAdminPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token) return;
+    try {
+      await apiRequest(
+        '/api/auth/me/password',
+        { method: 'PUT', body: JSON.stringify(passwordForm) },
+        token
+      );
+      setPasswordForm({ currentPassword: '', newPassword: '' });
+      showToast(
+        lang === 'ar'
+          ? 'تم تحديث كلمة مرور الإدارة بنجاح!'
+          : 'Admin password updated!'
+      );
+    } catch (err) {
+      showToast((err as Error).message);
+    }
+  };
+
+  const handlePurgeDemoData = async () => {
+    if (!token) return;
+    const confirmed = window.confirm(
+      lang === 'ar'
+        ? 'هل أنت متأكد من حذف جميع المتاجر والمنتجات والعملاء والدليفري التجريبيين المتبقيين من النسخة القديمة؟'
+        : 'Are you sure you want to delete all legacy demo stores, products, drivers, and customers?'
+    );
+    if (!confirmed) return;
+    setPurgingDemo(true);
+    try {
+      await apiRequest('/api/admin/purge-demo', { method: 'POST' }, token);
+      await loadAll();
+      showToast(
+        lang === 'ar'
+          ? 'تم تنظيف جميع البيانات التجريبية بنجاح!'
+          : 'Legacy demo data purged cleanly!'
+      );
+    } catch (err) {
+      showToast((err as Error).message);
+    } finally {
+      setPurgingDemo(false);
+    }
+  };
+
   const handleCreatePromo = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!token) return;
@@ -1104,15 +1388,19 @@ export default function App() {
           <form onSubmit={handleLogin} className="space-y-3">
             <input
               type="email"
+              required
+              placeholder={lang === 'ar' ? 'البريد الإلكتروني للإدارة' : 'Admin Email'}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              className="w-full px-4 py-3 rounded-xl bg-slate-800 border border-slate-700 text-sm"
+              className="w-full px-4 py-3 rounded-xl bg-slate-800 border border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
             <input
               type="password"
+              required
+              placeholder={lang === 'ar' ? 'كلمة المرور' : 'Password'}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className="w-full px-4 py-3 rounded-xl bg-slate-800 border border-slate-700 text-sm"
+              className="w-full px-4 py-3 rounded-xl bg-slate-800 border border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
             <button
               type="submit"
@@ -1211,6 +1499,16 @@ export default function App() {
               { id: 'zones', labelAr: `المناطق والذروة (${zones.length})`, labelEn: `Zones & Surge (${zones.length})`, icon: Zap },
               { id: 'analytics', labelAr: 'التحليلات والمدفوعات', labelEn: 'Analytics & Payouts', icon: BarChart3 },
               { id: 'promos', labelAr: 'أكواد الخصم', labelEn: 'Promo Codes', icon: Tag },
+              {
+                id: 'settings',
+                labelAr: `إعدادات الـ AI والمحفظة (${
+                  topupRequests.filter((r) => r.status === 'pending').length
+                })`,
+                labelEn: `AI & Wallet Settings (${
+                  topupRequests.filter((r) => r.status === 'pending').length
+                })`,
+                icon: Settings,
+              },
               { id: 'architecture', labelAr: 'البروتوكول والتوسع', labelEn: 'Protocol & Scale', icon: Layers },
             ] as const
           ).map((item) => {
@@ -2211,8 +2509,10 @@ export default function App() {
               </p>
               <div className="bg-slate-900 text-emerald-300 rounded-2xl p-3 text-xs font-mono space-y-1">
                 <div>AI_PROVIDER={metrics?.aiProvider ?? 'local'}</div>
-                <div>GEMINI_API_KEY={metrics?.geminiConfigured ? 'CONFIGURED' : 'not set'}</div>
-                <div>OPENAI_API_KEY={metrics?.openaiConfigured ? 'CONFIGURED' : 'not set'}</div>
+                <div>ACTIVE_AI_KEYS={metrics?.activeAiKeys ?? aiKeys.filter((k) => k.isActive).length}</div>
+                <div>GEMINI_ENV={metrics?.geminiConfigured ? 'CONFIGURED' : 'not set'}</div>
+                <div>GROQ_ENV={metrics?.groqConfigured ? 'CONFIGURED' : 'not set'}</div>
+                <div>OPENAI_ENV={metrics?.openaiConfigured ? 'CONFIGURED' : 'not set'}</div>
               </div>
             </div>
 
@@ -2236,9 +2536,510 @@ export default function App() {
                 </li>
                 <li className="flex items-center gap-2">
                   <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-                  <span>SQLite (`node:sqlite`) → PostgreSQL + PostGIS Geo-indexing</span>
+                  <span>SQLite WAL 64MB Cache + Composite Indexes → Million-Row Ready</span>
                 </li>
               </ul>
+            </div>
+          </div>
+        )}
+
+        {/* PRODUCTION SETTINGS: MULTI-API AI POOL, REAL TOP-UPS, MERCHANTS & SECURITY */}
+        {tab === 'settings' && (
+          <div className="space-y-6">
+            {/* 1. Multi-API AI Key Pool */}
+            <div className="bg-white rounded-3xl border border-slate-200 p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-extrabold text-base text-slate-900 flex items-center gap-2">
+                    <KeyRound className="w-5 h-5 text-violet-600" />
+                    {lang === 'ar'
+                      ? 'توزيع الأحمال وتعدد مفاتيح الذكاء الاصطناعي (Gemini / Groq / OpenAI)'
+                      : 'Multi-API Load-Balanced AI Key Pool (Gemini / Groq / OpenAI)'}
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    {lang === 'ar'
+                      ? 'أضف أكثر من مفتاح API لتخفيف الضغط وتبديل العمل تلقائياً عند بلوغ الحد الأقصى (Least-Loaded + Failover).'
+                      : 'Add multiple keys across Gemini, Groq, and OpenAI. Requests automatically balance load and fail over on rate limits.'}
+                  </p>
+                </div>
+                <span className="px-3 py-1 rounded-full bg-violet-50 text-violet-700 border border-violet-200 text-xs font-extrabold">
+                  {aiKeys.filter((k) => k.isActive).length}{' '}
+                  {lang === 'ar' ? 'مفاتيح نشطة' : 'Active Keys'}
+                </span>
+              </div>
+
+              <form
+                onSubmit={handleAddAiKey}
+                className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 bg-slate-50 p-3.5 rounded-2xl border border-slate-200 text-xs"
+              >
+                <select
+                  value={aiKeyForm.provider}
+                  onChange={(e) =>
+                    setAiKeyForm({
+                      ...aiKeyForm,
+                      provider: e.target.value as AIProviderType,
+                    })
+                  }
+                  className="px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"
+                >
+                  <option value="gemini">Google Gemini</option>
+                  <option value="groq">Groq Cloud (Llama)</option>
+                  <option value="openai">OpenAI</option>
+                </select>
+                <input
+                  required
+                  placeholder={lang === 'ar' ? 'اسم تعريفي (مثلاً Gemini #1)' : 'Label (e.g. Groq Key 1)'}
+                  value={aiKeyForm.label}
+                  onChange={(e) => setAiKeyForm({ ...aiKeyForm, label: e.target.value })}
+                  className="px-3 py-2 rounded-xl border border-slate-200 bg-white"
+                />
+                <input
+                  required
+                  type="password"
+                  placeholder="API Key (AIza... / gsk_...)"
+                  value={aiKeyForm.apiKey}
+                  onChange={(e) => setAiKeyForm({ ...aiKeyForm, apiKey: e.target.value })}
+                  className="lg:col-span-2 px-3 py-2 rounded-xl border border-slate-200 bg-white font-mono"
+                />
+                <input
+                  placeholder={
+                    aiKeyForm.provider === 'gemini'
+                      ? 'gemini-2.0-flash'
+                      : aiKeyForm.provider === 'groq'
+                      ? 'llama-3.3-70b-versatile'
+                      : 'gpt-4o-mini'
+                  }
+                  value={aiKeyForm.model}
+                  onChange={(e) => setAiKeyForm({ ...aiKeyForm, model: e.target.value })}
+                  className="px-3 py-2 rounded-xl border border-slate-200 bg-white font-mono"
+                />
+                <div className="flex gap-2">
+                  <input
+                    type="number"
+                    min={1}
+                    max={99}
+                    title={lang === 'ar' ? 'الأولوية' : 'Priority'}
+                    value={aiKeyForm.priority}
+                    onChange={(e) =>
+                      setAiKeyForm({ ...aiKeyForm, priority: Number(e.target.value) || 1 })
+                    }
+                    className="w-16 px-2 py-2 rounded-xl border border-slate-200 bg-white text-center font-bold"
+                  />
+                  <button
+                    type="submit"
+                    className="flex-1 py-2 px-3 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-extrabold flex items-center justify-center gap-1"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    {lang === 'ar' ? 'إضافة' : 'Add'}
+                  </button>
+                </div>
+              </form>
+
+              {aiKeys.length === 0 ? (
+                <div className="text-xs text-slate-400 py-4 text-center">
+                  {lang === 'ar'
+                    ? 'لا توجد مفاتيح مضافة بعد — يعمل المساعد الذكي حالياً بالمحرك المحلي المجاني.'
+                    : 'No external API keys added yet — AI assistant runs using the built-in Local engine.'}
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-slate-500">
+                        <th className="py-2 text-start">{lang === 'ar' ? 'المزود' : 'Provider'}</th>
+                        <th className="py-2 text-start">{lang === 'ar' ? 'الاسم' : 'Label'}</th>
+                        <th className="py-2 text-start">{lang === 'ar' ? 'المفتاح' : 'Masked Key'}</th>
+                        <th className="py-2 text-start">{lang === 'ar' ? 'الموديل' : 'Model'}</th>
+                        <th className="py-2 text-start">{lang === 'ar' ? 'الاستخدام / الأخطاء' : 'Load / Errors'}</th>
+                        <th className="py-2 text-start">{lang === 'ar' ? 'الحالة' : 'Status'}</th>
+                        <th className="py-2 text-start">{lang === 'ar' ? 'إجراءات' : 'Actions'}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {aiKeys.map((k) => {
+                        const inCooldown =
+                          k.cooldownUntil && new Date(k.cooldownUntil).getTime() > Date.now();
+                        return (
+                          <tr key={k.id}>
+                            <td className="py-2.5 font-extrabold uppercase text-violet-700">
+                              {k.provider} (P{k.priority})
+                            </td>
+                            <td className="py-2.5 font-bold">{k.label}</td>
+                            <td className="py-2.5 font-mono text-slate-500">{k.maskedKey}</td>
+                            <td className="py-2.5 font-mono text-slate-600">{k.model}</td>
+                            <td className="py-2.5">
+                              <span className="font-bold text-emerald-700">{k.requestCount} req</span>
+                              {' / '}
+                              <span className="font-bold text-rose-600">{k.errorCount} err</span>
+                              {k.lastError && (
+                                <div className="text-[10px] text-rose-500 truncate max-w-[160px]">
+                                  {k.lastError}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2.5">
+                              {inCooldown ? (
+                                <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold text-[10px]">
+                                  Cooldown
+                                </span>
+                              ) : k.isActive ? (
+                                <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-bold text-[10px]">
+                                  {lang === 'ar' ? 'نشط' : 'Active'}
+                                </span>
+                              ) : (
+                                <span className="px-2 py-0.5 rounded-full bg-slate-200 text-slate-600 font-bold text-[10px]">
+                                  {lang === 'ar' ? 'متوقف' : 'Paused'}
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2.5">
+                              <div className="flex flex-wrap gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={testingKeyId === k.id}
+                                  onClick={() => handleTestAiKey(k.id)}
+                                  className="px-2.5 py-1 rounded-lg bg-sky-100 hover:bg-sky-200 text-sky-800 font-bold"
+                                >
+                                  {testingKeyId === k.id
+                                    ? '...'
+                                    : lang === 'ar'
+                                    ? 'اختبار'
+                                    : 'Test'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleToggleAiKey(k.id, {
+                                      isActive: !k.isActive,
+                                      clearCooldown: Boolean(inCooldown),
+                                    })
+                                  }
+                                  className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold"
+                                >
+                                  {k.isActive
+                                    ? lang === 'ar'
+                                      ? 'إيقاف'
+                                      : 'Pause'
+                                    : lang === 'ar'
+                                    ? 'تفعيل'
+                                    : 'Enable'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteAiKey(k.id)}
+                                  className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            {/* 2. Real-Money Wallet Top-Ups & Receiving Config */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+              <div className="bg-white rounded-3xl border border-slate-200 p-5 space-y-3">
+                <h3 className="font-extrabold text-sm text-slate-900 flex items-center gap-2">
+                  <Wallet className="w-4 h-4 text-emerald-600" />
+                  {lang === 'ar'
+                    ? 'حسابات استلام شحن المحافظ'
+                    : 'Payment Receiving Accounts'}
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  {lang === 'ar'
+                    ? 'تظهر هذه البيانات للعميل عند طلب شحن محفظته بتحويل فعلي (إنستاباي / فودافون كاش / بنك).'
+                    : 'Displayed to customers submitting real transfer confirmations.'}
+                </p>
+                <form onSubmit={handleSavePaymentConfig} className="space-y-2.5 text-xs">
+                  <input
+                    placeholder={lang === 'ar' ? 'عنوان InstaPay (مثال: carto@instapay)' : 'InstaPay Handle'}
+                    value={paymentConfigForm.instapayHandle}
+                    onChange={(e) =>
+                      setPaymentConfigForm({
+                        ...paymentConfigForm,
+                        instapayHandle: e.target.value,
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                  />
+                  <input
+                    placeholder={lang === 'ar' ? 'رقم فودافون كاش' : 'Vodafone Cash Number'}
+                    value={paymentConfigForm.vodafoneCashNumber}
+                    onChange={(e) =>
+                      setPaymentConfigForm({
+                        ...paymentConfigForm,
+                        vodafoneCashNumber: e.target.value,
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                  />
+                  <textarea
+                    rows={2}
+                    placeholder={lang === 'ar' ? 'تفاصيل الحساب البنكي (IBAN / اسم الحساب)' : 'Bank Account / IBAN Info'}
+                    value={paymentConfigForm.bankAccountInfo}
+                    onChange={(e) =>
+                      setPaymentConfigForm({
+                        ...paymentConfigForm,
+                        bankAccountInfo: e.target.value,
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                  />
+                  <div className="flex items-center gap-2">
+                    <span className="text-slate-600 font-bold shrink-0">
+                      {lang === 'ar' ? 'أقل مبلغ شحن:' : 'Min Top-Up (EGP):'}
+                    </span>
+                    <input
+                      type="number"
+                      min={5}
+                      value={paymentConfigForm.minTopUpEgp}
+                      onChange={(e) =>
+                        setPaymentConfigForm({
+                          ...paymentConfigForm,
+                          minTopUpEgp: Number(e.target.value) || 20,
+                        })
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold"
+                  >
+                    {lang === 'ar' ? 'حفظ حسابات الاستلام' : 'Save Receiving Config'}
+                  </button>
+                </form>
+              </div>
+
+              <div className="lg:col-span-2 bg-white rounded-3xl border border-slate-200 p-5 space-y-3">
+                <h3 className="font-extrabold text-sm text-slate-900">
+                  {lang === 'ar'
+                    ? 'طلبات تأكيد شحن المحفظة الواردة'
+                    : 'Incoming Wallet Top-Up Verification Requests'}
+                </h3>
+                {topupRequests.length === 0 ? (
+                  <div className="text-xs text-slate-400 py-8 text-center">
+                    {lang === 'ar'
+                      ? 'لا توجد طلبات شحن محفظة حالياً'
+                      : 'No top-up verification requests yet'}
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-200 text-slate-500">
+                          <th className="py-2 text-start">{lang === 'ar' ? 'العميل' : 'Customer'}</th>
+                          <th className="py-2 text-start">{lang === 'ar' ? 'المبلغ' : 'Amount'}</th>
+                          <th className="py-2 text-start">{lang === 'ar' ? 'الطريقة والمرجع' : 'Method & Ref'}</th>
+                          <th className="py-2 text-start">{lang === 'ar' ? 'الحالة' : 'Status'}</th>
+                          <th className="py-2 text-start">{lang === 'ar' ? 'الإجراء' : 'Action'}</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {topupRequests.map((req) => (
+                          <tr key={req.id}>
+                            <td className="py-2.5">
+                              <div className="font-bold">{req.userName ?? req.userId}</div>
+                              <div className="text-[10px] text-slate-400">
+                                {req.senderInfo}
+                              </div>
+                            </td>
+                            <td className="py-2.5 font-extrabold text-emerald-700">
+                              {req.amount} EGP
+                            </td>
+                            <td className="py-2.5">
+                              <div className="font-bold uppercase">{req.method}</div>
+                              <div className="font-mono text-[11px] text-slate-600">
+                                {req.referenceCode}
+                              </div>
+                            </td>
+                            <td className="py-2.5">
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                  req.status === 'approved'
+                                    ? 'bg-emerald-100 text-emerald-700'
+                                    : req.status === 'rejected'
+                                    ? 'bg-rose-100 text-rose-700'
+                                    : 'bg-amber-100 text-amber-800'
+                                }`}
+                              >
+                                {req.status}
+                              </span>
+                            </td>
+                            <td className="py-2.5">
+                              {req.status === 'pending' && (
+                                <div className="flex gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleTopUpDecision(req.id, 'approved')}
+                                    className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
+                                  >
+                                    {lang === 'ar' ? 'اعتماد وشحن' : 'Approve'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleTopUpDecision(req.id, 'rejected')}
+                                    className="px-2.5 py-1 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-700 font-bold"
+                                  >
+                                    {lang === 'ar' ? 'رفض' : 'Reject'}
+                                  </button>
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* 3. Provision Real Merchant + Change Password + Purge Legacy Demo */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+              <div className="bg-white rounded-3xl border border-slate-200 p-5 space-y-3">
+                <h3 className="font-extrabold text-sm text-slate-900 flex items-center gap-2">
+                  <StoreIcon className="w-4 h-4 text-violet-600" />
+                  {lang === 'ar' ? 'إنشاء حساب تاجر (بوابة المتاجر)' : 'Provision Merchant Account'}
+                </h3>
+                <form onSubmit={handleCreateMerchant} className="space-y-2.5 text-xs">
+                  <select
+                    required
+                    value={merchantForm.storeId}
+                    onChange={(e) =>
+                      setMerchantForm({ ...merchantForm, storeId: e.target.value })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"
+                  >
+                    <option value="">
+                      {lang === 'ar' ? '-- اختر المتجر المرتبط --' : '-- Select Store --'}
+                    </option>
+                    {stores.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.imageEmoji} {lang === 'ar' ? s.nameAr : s.nameEn}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    required
+                    placeholder={lang === 'ar' ? 'اسم مدير المتجر' : 'Manager Name'}
+                    value={merchantForm.name}
+                    onChange={(e) =>
+                      setMerchantForm({ ...merchantForm, name: e.target.value })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                  />
+                  <input
+                    required
+                    type="email"
+                    placeholder={lang === 'ar' ? 'بريد الدخول' : 'Merchant Email'}
+                    value={merchantForm.email}
+                    onChange={(e) =>
+                      setMerchantForm({ ...merchantForm, email: e.target.value })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                  />
+                  <input
+                    required
+                    placeholder={lang === 'ar' ? 'رقم الهاتف' : 'Phone'}
+                    value={merchantForm.phone}
+                    onChange={(e) =>
+                      setMerchantForm({ ...merchantForm, phone: e.target.value })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                  />
+                  <input
+                    required
+                    type="password"
+                    minLength={6}
+                    placeholder={lang === 'ar' ? 'كلمة المرور' : 'Password (min 6)'}
+                    value={merchantForm.password}
+                    onChange={(e) =>
+                      setMerchantForm({ ...merchantForm, password: e.target.value })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                  />
+                  <button
+                    type="submit"
+                    className="w-full py-2.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-extrabold"
+                  >
+                    {lang === 'ar' ? 'إنشاء حساب التاجر' : 'Create Merchant'}
+                  </button>
+                </form>
+              </div>
+
+              <div className="bg-white rounded-3xl border border-slate-200 p-5 space-y-3">
+                <h3 className="font-extrabold text-sm text-slate-900 flex items-center gap-2">
+                  <Lock className="w-4 h-4 text-slate-700" />
+                  {lang === 'ar' ? 'تغيير كلمة مرور الأدمن' : 'Change Admin Password'}
+                </h3>
+                <form onSubmit={handleChangeAdminPassword} className="space-y-2.5 text-xs">
+                  <input
+                    required
+                    type="password"
+                    placeholder={lang === 'ar' ? 'كلمة المرور الحالية' : 'Current Password'}
+                    value={passwordForm.currentPassword}
+                    onChange={(e) =>
+                      setPasswordForm({
+                        ...passwordForm,
+                        currentPassword: e.target.value,
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                  />
+                  <input
+                    required
+                    type="password"
+                    minLength={6}
+                    placeholder={lang === 'ar' ? 'كلمة المرور الجديدة (6+ أحرف)' : 'New Password (6+ chars)'}
+                    value={passwordForm.newPassword}
+                    onChange={(e) =>
+                      setPasswordForm({ ...passwordForm, newPassword: e.target.value })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                  />
+                  <button
+                    type="submit"
+                    className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-extrabold"
+                  >
+                    {lang === 'ar' ? 'تحديث كلمة المرور' : 'Update Password'}
+                  </button>
+                </form>
+              </div>
+
+              <div className="bg-rose-50 rounded-3xl border border-rose-200 p-5 space-y-3 flex flex-col justify-between">
+                <div className="space-y-2">
+                  <h3 className="font-extrabold text-sm text-rose-900 flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-rose-600" />
+                    {lang === 'ar'
+                      ? 'تنظيف البيانات التجريبية القديمة'
+                      : 'Purge Legacy Demo Data'}
+                  </h3>
+                  <p className="text-xs text-rose-800 leading-relaxed">
+                    {lang === 'ar'
+                      ? 'استخدم هذا الزر لإزالة أي متاجر أو منتجات أو حسابات دليفري أو عملاء تجريبيين محفوظين في قاعدة البيانات من المرحلة التجريبية.'
+                      : 'Safely delete any seeded demo stores, products, riders, and test customer accounts stored in your production database.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={purgingDemo}
+                  onClick={handlePurgeDemoData}
+                  className="w-full py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-xs disabled:opacity-50"
+                >
+                  {purgingDemo
+                    ? '...'
+                    : lang === 'ar'
+                    ? 'حذف كل البيانات التجريبية الآن'
+                    : 'Purge All Demo Data'}
+                </button>
+              </div>
             </div>
           </div>
         )}

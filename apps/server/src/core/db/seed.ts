@@ -1,5 +1,6 @@
 import { DEFAULT_CAIRO_CENTER } from '@carto/shared';
 import { hashPassword } from '../auth.js';
+import { config } from '../config.js';
 import type { CartoDb } from './database.js';
 
 export interface SeedOffset {
@@ -205,18 +206,123 @@ const PRODUCT_MEDIA_BACKFILL: Record<string, { imageUrl: string; popular: number
   },
 };
 
-export function seedDatabase(db: CartoDb): void {
-  const existing = db.prepare('SELECT COUNT(*) AS count FROM users').get() as {
-    count: number;
-  };
+export function seedDatabase(
+  db: CartoDb,
+  options?: { seedDemo?: boolean }
+): void {
+  const shouldSeedDemo = options?.seedDemo ?? config.seedDemoData;
+  const now = new Date().toISOString();
 
-  if (existing.count === 0) {
+  // Always ensure at least one Admin account exists for production operations
+  const adminExists = db
+    .prepare("SELECT id FROM users WHERE role = 'admin' LIMIT 1")
+    .get();
+  if (!adminExists) {
+    db.prepare(`
+      INSERT OR IGNORE INTO users (id, email, password_hash, name, phone, role, lang, created_at)
+      VALUES (?, ?, ?, ?, ?, 'admin', 'ar', ?)
+    `).run(
+      'user-admin-1',
+      config.adminEmail.toLowerCase().trim(),
+      hashPassword(config.adminPassword),
+      'إدارة Carto',
+      '+201099990000',
+      now
+    );
+  }
+
+  // Always ensure baseline payment-receiving settings exist (idempotent)
+  const insertSetting = db.prepare(`
+    INSERT OR IGNORE INTO system_settings (key, value, updated_at)
+    VALUES (?, ?, ?)
+  `);
+  insertSetting.run('instapay_handle', '', now);
+  insertSetting.run('vodafone_cash_number', '', now);
+  insertSetting.run('bank_account_info', '', now);
+  insertSetting.run('min_topup_egp', '20', now);
+
+  if (!shouldSeedDemo) {
+    return;
+  }
+
+  const customerExists = db
+    .prepare("SELECT id FROM users WHERE id = 'user-customer-1'")
+    .get();
+  if (!customerExists) {
     seedInitialEntities(db);
   }
 
-  // Always ensure promo codes, rich media & Phase 2-4 zones/merchant/wallet exist
+  // Demo promos, rich media, zones, merchant, and test wallet (only when seedDemo === true)
   seedPromosAndBackfillMedia(db);
   seedPhase2To4Data(db);
+}
+
+export function purgeDemoData(db: CartoDb): { removed: Record<string, number> } {
+  const removed: Record<string, number> = {};
+  const demoStoreIds = STORE_OFFSETS.map((s) => s.id);
+  const demoDriverIds = DRIVER_OFFSETS.map((d) => d.id);
+  const demoUserIds = ['user-customer-1', 'user-merchant-1', ...demoDriverIds];
+
+  const storePh = demoStoreIds.map(() => '?').join(',');
+  const userPh = demoUserIds.map(() => '?').join(',');
+
+  db.exec('BEGIN');
+  try {
+    const rMsg = db
+      .prepare(
+        `DELETE FROM order_messages WHERE order_id IN (SELECT id FROM orders WHERE customer_id IN (${userPh}) OR store_id IN (${storePh}))`
+      )
+      .run(...demoUserIds, ...demoStoreIds);
+    removed.messages = Number(rMsg.changes ?? 0);
+
+    const rRev = db
+      .prepare(
+        `DELETE FROM order_reviews WHERE store_id IN (${storePh}) OR customer_id IN (${userPh})`
+      )
+      .run(...demoStoreIds, ...demoUserIds);
+    removed.reviews = Number(rRev.changes ?? 0);
+
+    const rOrd = db
+      .prepare(
+        `DELETE FROM orders WHERE customer_id IN (${userPh}) OR store_id IN (${storePh})`
+      )
+      .run(...demoUserIds, ...demoStoreIds);
+    removed.orders = Number(rOrd.changes ?? 0);
+
+    const rProd = db
+      .prepare(`DELETE FROM products WHERE store_id IN (${storePh})`)
+      .run(...demoStoreIds);
+    removed.products = Number(rProd.changes ?? 0);
+
+    const rStore = db
+      .prepare(`DELETE FROM stores WHERE id IN (${storePh})`)
+      .run(...demoStoreIds);
+    removed.stores = Number(rStore.changes ?? 0);
+
+    const rUsers = db
+      .prepare(`DELETE FROM users WHERE id IN (${userPh})`)
+      .run(...demoUserIds);
+    removed.users = Number(rUsers.changes ?? 0);
+
+    const rZones = db
+      .prepare(
+        "DELETE FROM delivery_zones WHERE id IN ('zone-downtown', 'zone-zamalek', 'zone-maadi', 'zone-newcairo')"
+      )
+      .run();
+    removed.zones = Number(rZones.changes ?? 0);
+
+    const rPromos = db
+      .prepare("DELETE FROM promo_codes WHERE code IN ('CARTO20', 'FREEDEL', 'WELCOME50')")
+      .run();
+    removed.promos = Number(rPromos.changes ?? 0);
+
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+
+  return { removed };
 }
 
 function seedPhase2To4Data(db: CartoDb): void {
@@ -386,7 +492,7 @@ function seedInitialEntities(db: CartoDb): void {
   const baseLng = DEFAULT_CAIRO_CENTER.lng;
 
   const insertUser = db.prepare(`
-    INSERT INTO users (id, email, password_hash, name, phone, role, lang, created_at)
+    INSERT OR IGNORE INTO users (id, email, password_hash, name, phone, role, lang, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `);
 

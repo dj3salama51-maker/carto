@@ -1,6 +1,7 @@
 import type { AIChatResponse } from '@carto/shared';
 import { config } from '../../core/config.js';
-import type { AIContext, AIProvider } from './ai.provider.js';
+import { AIProviderError, type AIContext, type AIProvider } from './ai.provider.js';
+import { applyStructuredLLMOutput, buildGroundedAIPrompt } from './aiCatalogHelper.js';
 import { LocalSmartAIProvider } from './local.provider.js';
 
 export class GeminiAIProvider implements AIProvider {
@@ -8,58 +9,46 @@ export class GeminiAIProvider implements AIProvider {
   private readonly fallback = new LocalSmartAIProvider();
 
   async assistOrder(ctx: AIContext): Promise<AIChatResponse> {
-    if (!config.geminiApiKey) {
-      return this.fallback.assistOrder(ctx);
-    }
+    const apiKey = ctx.runtimeCredentials?.apiKey || config.geminiApiKey;
+    const model = ctx.runtimeCredentials?.model || config.geminiModel;
 
-    try {
-      const localBaseline = await this.fallback.assistOrder(ctx);
-      const compactCatalog = localBaseline.suggestedProducts.map((r) => ({
-        productId: r.product.id,
-        nameAr: r.product.nameAr,
-        nameEn: r.product.nameEn,
-        price: r.product.price,
-        storeNameAr: r.store.nameAr,
-        storeNameEn: r.store.nameEn,
-        distanceKm: r.store.distanceKm,
-      }));
-
-      const prompt = [
-        `You are Carto AI, a helpful ${ctx.lang === 'ar' ? 'Arabic' : 'English'} ordering assistant.`,
-        `User message: "${ctx.message}"`,
-        `User preferences: categories=${ctx.preferences.favoriteCategories.join(',')}, tags=${ctx.preferences.preferredTags.join(',')}, notes="${ctx.preferences.dietaryNotes}"`,
-        `Top matched catalog options: ${JSON.stringify(compactCatalog)}`,
-        `Write a concise, friendly 2-sentence reply in ${ctx.lang === 'ar' ? 'Arabic' : 'English'} recommending the best item(s) and mentioning proximity/preferences. Return plain text only.`,
-      ].join('\n');
-
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-        config.geminiModel
-      )}:generateContent?key=${encodeURIComponent(config.geminiApiKey)}`;
-
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-        }),
-      });
-
-      if (!response.ok) {
-        return localBaseline;
+    if (!apiKey) {
+      if (ctx.runtimeCredentials) {
+        throw new AIProviderError('Gemini API key missing', 400, false);
       }
-
-      const data = (await response.json()) as {
-        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-      };
-      const text = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-
-      return {
-        ...localBaseline,
-        provider: 'gemini',
-        reply: text || localBaseline.reply,
-      };
-    } catch {
       return this.fallback.assistOrder(ctx);
     }
+
+    const baseline = await this.fallback.assistOrder(ctx);
+    const prompt = buildGroundedAIPrompt(ctx, baseline);
+
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      model
+    )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+    const response = await fetch(url, {
+      method: 'POST',
+      signal: AbortSignal.timeout(12_000),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: { temperature: 0.3 },
+      }),
+    });
+
+    if (!response.ok) {
+      const errText = await response.text().catch(() => '');
+      throw new AIProviderError(
+        `Gemini HTTP ${response.status}: ${errText.slice(0, 140)}`,
+        response.status,
+        response.status === 429
+      );
+    }
+
+    const data = (await response.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() ?? '';
+    return applyStructuredLLMOutput(rawText, 'gemini', ctx, baseline);
   }
 }

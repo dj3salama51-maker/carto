@@ -12,6 +12,7 @@ import type {
 } from '@carto/shared';
 import { hashPassword, requireAuth, requireRole } from '../../core/auth.js';
 import type { CartoDb } from '../../core/db/database.js';
+import { purgeDemoData } from '../../core/db/seed.js';
 import type { EventBus } from '../../core/events.js';
 import type { AIService } from '../ai/ai.service.js';
 import {
@@ -87,6 +88,14 @@ const updateDriverSchema = z.object({
   rating: z.number().min(1).max(5).optional(),
 });
 
+const createMerchantAccountSchema = z.object({
+  name: z.string().min(2),
+  email: z.string().email(),
+  password: z.string().min(6),
+  phone: z.string().min(5).default('+201000000000'),
+  storeId: z.string().min(1),
+});
+
 export function createAdminRouter(
   db: CartoDb,
   aiService: AIService,
@@ -101,39 +110,40 @@ export function createAdminRouter(
     requireAuth,
     requireRole('admin'),
     (_req, res) => {
-      const orderRows = db
-        .prepare('SELECT status, total, dispatch_score_json FROM orders')
-        .all() as unknown as Array<{
-        status: string;
-        total: number;
-        dispatch_score_json: string | null;
-      }>;
+      // Pure SQL aggregate metrics (scales to millions of orders without loading rows into JS)
+      const orderAgg = db
+        .prepare(`
+          SELECT
+            COUNT(*) AS total_orders,
+            SUM(CASE WHEN status NOT IN ('delivered', 'cancelled') THEN 1 ELSE 0 END) AS active_orders,
+            SUM(CASE WHEN status = 'delivered' THEN 1 ELSE 0 END) AS delivered_orders,
+            SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) AS cancelled_orders,
+            COALESCE(SUM(CASE WHEN status = 'delivered' THEN total ELSE 0 END), 0) AS total_revenue
+          FROM orders
+        `)
+        .get() as {
+        total_orders: number;
+        active_orders: number | null;
+        delivered_orders: number | null;
+        cancelled_orders: number | null;
+        total_revenue: number;
+      };
 
-      let activeOrders = 0;
-      let deliveredOrders = 0;
-      let cancelledOrders = 0;
-      let totalRevenue = 0;
+      const dispatchSamples = db
+        .prepare(
+          'SELECT dispatch_score_json FROM orders WHERE dispatch_score_json IS NOT NULL ORDER BY created_at DESC LIMIT 200'
+        )
+        .all() as unknown as Array<{ dispatch_score_json: string }>;
+
       let dispatchDistSum = 0;
       let dispatchDistCount = 0;
-
-      for (const row of orderRows) {
-        if (row.status === 'delivered') {
-          deliveredOrders += 1;
-          totalRevenue += row.total;
-        } else if (row.status === 'cancelled') {
-          cancelledOrders += 1;
-        } else {
-          activeOrders += 1;
-        }
-
-        if (row.dispatch_score_json) {
-          try {
-            const parsed = JSON.parse(row.dispatch_score_json) as DispatchScoreInfo;
-            dispatchDistSum += parsed.distanceToStoreKm;
-            dispatchDistCount += 1;
-          } catch {
-            // ignore malformed JSON
-          }
+      for (const row of dispatchSamples) {
+        try {
+          const parsed = JSON.parse(row.dispatch_score_json) as DispatchScoreInfo;
+          dispatchDistSum += parsed.distanceToStoreKm;
+          dispatchDistCount += 1;
+        } catch {
+          // ignore malformed JSON
         }
       }
 
@@ -167,14 +177,20 @@ export function createAdminRouter(
           .get() as { count: number }
       ).count;
 
+      const pendingTopups = (
+        db
+          .prepare("SELECT COUNT(*) AS count FROM wallet_topup_requests WHERE status = 'pending'")
+          .get() as { count: number }
+      ).count;
+
       const aiStatus = aiService.getStatus();
 
       const metrics: SystemMetrics = {
-        totalOrders: orderRows.length,
-        activeOrders,
-        deliveredOrders,
-        cancelledOrders,
-        totalRevenue: Math.round(totalRevenue * 100) / 100,
+        totalOrders: orderAgg.total_orders ?? 0,
+        activeOrders: orderAgg.active_orders ?? 0,
+        deliveredOrders: orderAgg.delivered_orders ?? 0,
+        cancelledOrders: orderAgg.cancelled_orders ?? 0,
+        totalRevenue: Math.round((orderAgg.total_revenue ?? 0) * 100) / 100,
         onlineDrivers: driverStats.online_count ?? 0,
         availableDrivers: driverStats.avail_count ?? 0,
         totalDrivers: driverStats.total,
@@ -186,10 +202,13 @@ export function createAdminRouter(
             : 0,
         aiProvider: aiStatus.activeProvider,
         geminiConfigured: aiStatus.geminiConfigured,
+        groqConfigured: aiStatus.groqConfigured,
         openaiConfigured: aiStatus.openaiConfigured,
+        activeAiKeys: aiStatus.activeAiKeys,
         connectedSockets: io.engine.clientsCount,
         activeZones,
         pendingPayouts,
+        pendingTopups,
         phase: 4,
       };
 
@@ -896,6 +915,73 @@ export function createAdminRouter(
       }
 
       res.json({ ok: true, id });
+    }
+  );
+
+  // ==================== PRODUCTION MERCHANTS & DEMO CLEANUP ====================
+
+  router.post(
+    '/admin/merchants',
+    requireAuth,
+    requireRole('admin'),
+    (req, res) => {
+      const parsed = createMerchantAccountSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid merchant account payload' });
+        return;
+      }
+
+      const storeExists = db
+        .prepare('SELECT id FROM stores WHERE id = ?')
+        .get(parsed.data.storeId);
+      if (!storeExists) {
+        res.status(404).json({ error: 'Selected store not found' });
+        return;
+      }
+
+      const normalizedEmail = parsed.data.email.toLowerCase().trim();
+      const emailTaken = db
+        .prepare('SELECT id FROM users WHERE email = ?')
+        .get(normalizedEmail);
+      if (emailTaken) {
+        res.status(409).json({ error: 'Email is already registered' });
+        return;
+      }
+
+      const id = `user-merch-${crypto.randomUUID().slice(0, 8)}`;
+      const now = new Date().toISOString();
+      db.prepare(`
+        INSERT INTO users (id, email, password_hash, name, phone, role, lang, store_id, created_at)
+        VALUES (?, ?, ?, ?, ?, 'merchant', 'ar', ?, ?)
+      `).run(
+        id,
+        normalizedEmail,
+        hashPassword(parsed.data.password),
+        parsed.data.name.trim(),
+        parsed.data.phone.trim(),
+        parsed.data.storeId,
+        now
+      );
+
+      res.status(201).json({
+        merchant: {
+          id,
+          email: normalizedEmail,
+          name: parsed.data.name.trim(),
+          storeId: parsed.data.storeId,
+          role: 'merchant',
+        },
+      });
+    }
+  );
+
+  router.post(
+    '/admin/purge-demo',
+    requireAuth,
+    requireRole('admin'),
+    (_req, res) => {
+      const result = purgeDemoData(db);
+      res.json({ ok: true, ...result });
     }
   );
 

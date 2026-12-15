@@ -23,6 +23,10 @@ export function createDatabase(dbPath: string): CartoDb {
 function configureDb(db: DatabaseSync): void {
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec('PRAGMA journal_mode = WAL;');
+  db.exec('PRAGMA synchronous = NORMAL;');
+  db.exec('PRAGMA busy_timeout = 5000;');
+  db.exec('PRAGMA cache_size = -64000;');
+  db.exec('PRAGMA temp_store = MEMORY;');
 }
 
 function ensureColumn(
@@ -342,6 +346,55 @@ export function initSchema(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_wallet_tx_user ON wallet_transactions(user_id);
     CREATE INDEX IF NOT EXISTS idx_payouts_driver ON driver_payouts(driver_id);
     CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, is_read);
+
+    CREATE TABLE IF NOT EXISTS ai_api_keys (
+      id TEXT PRIMARY KEY,
+      label TEXT NOT NULL,
+      provider TEXT NOT NULL CHECK(provider IN ('gemini', 'groq', 'openai')),
+      api_key TEXT NOT NULL,
+      model TEXT NOT NULL,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      priority INTEGER NOT NULL DEFAULT 1,
+      request_count INTEGER NOT NULL DEFAULT 0,
+      error_count INTEGER NOT NULL DEFAULT 0,
+      last_used_at TEXT,
+      last_error TEXT,
+      cooldown_until TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS wallet_topup_requests (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      amount REAL NOT NULL,
+      method TEXT NOT NULL,
+      reference_code TEXT NOT NULL UNIQUE,
+      sender_info TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending',
+      admin_note TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      processed_at TEXT,
+      FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS system_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    -- Production composite indexes for million-row scalability
+    CREATE INDEX IF NOT EXISTS idx_stores_geo ON stores(is_open, category, lat, lng);
+    CREATE INDEX IF NOT EXISTS idx_products_store_avail ON products(store_id, is_available, popular);
+    CREATE INDEX IF NOT EXISTS idx_drivers_dispatch ON drivers(is_online, is_available, lat, lng);
+    CREATE INDEX IF NOT EXISTS idx_orders_customer_created ON orders(customer_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_orders_driver_status ON orders(driver_id, status, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_orders_store_created ON orders(store_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_orders_status_created ON orders(status, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_wallet_tx_user_created ON wallet_transactions(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_topups_status_created ON wallet_topup_requests(status, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_notifications_user_created ON notifications(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_ai_keys_pool ON ai_api_keys(is_active, priority, request_count);
   `);
 
   // Safe idempotent migrations for existing Phase 1 SQLite files

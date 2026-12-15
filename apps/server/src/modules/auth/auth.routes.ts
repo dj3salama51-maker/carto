@@ -66,6 +66,11 @@ function toUserProfile(row: UserRow): UserProfile {
   };
 }
 
+const updatePasswordSchema = z.object({
+  currentPassword: z.string().min(1),
+  newPassword: z.string().min(6).max(120),
+});
+
 export function createAuthRouter(db: CartoDb): Router {
   const router = Router();
 
@@ -200,6 +205,26 @@ export function createAuthRouter(db: CartoDb): Router {
       .prepare('SELECT * FROM users WHERE id = ?')
       .get(req.auth!.userId) as unknown as UserRow;
     res.json({ user: toUserProfile(row) });
+  });
+
+  router.put('/me/password', requireAuth, (req: AuthenticatedRequest, res) => {
+    const parsed = updatePasswordSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'New password must be at least 6 characters' });
+      return;
+    }
+    const row = db
+      .prepare('SELECT id, password_hash FROM users WHERE id = ?')
+      .get(req.auth!.userId) as { id: string; password_hash: string } | undefined;
+    if (!row || !verifyPassword(parsed.data.currentPassword, row.password_hash)) {
+      res.status(401).json({ error: 'Current password is incorrect' });
+      return;
+    }
+    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(
+      hashPassword(parsed.data.newPassword),
+      row.id
+    );
+    res.json({ ok: true });
   });
 
   router.get('/demo-accounts', (_req, res) => {

@@ -1,5 +1,6 @@
 import type {
   AIChatResponse,
+  AIProviderType,
   Coordinates,
   LanguageCode,
   Product,
@@ -14,9 +15,23 @@ export interface AIContext {
   preferences: UserPreferences;
   stores: Store[];
   products: Product[];
+  runtimeCredentials?: {
+    apiKey: string;
+    model: string;
+  };
 }
 
 export interface AIProvider {
-  readonly name: 'local' | 'gemini' | 'openai';
+  readonly name: 'local' | AIProviderType;
   assistOrder(ctx: AIContext): Promise<AIChatResponse>;
+}
+
+export class AIProviderError extends Error {
+  constructor(
+    message: string,
+    public readonly statusCode: number,
+    public readonly isRateLimit: boolean
+  ) {
+    super(message);
+  }
 }

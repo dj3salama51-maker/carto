@@ -20,7 +20,6 @@ import {
   Radar,
   Route,
   Send,
-  Sparkles,
   Star,
   Wallet,
   X,
@@ -55,7 +54,15 @@ export default function App() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [tab, setTab] = useState<'active' | 'history'>('active');
 
-  const [authForm, setAuthForm] = useState({ email: '', password: '' });
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [authForm, setAuthForm] = useState({
+    email: '',
+    password: '',
+    name: '',
+    phone: '+2010',
+    vehicleType: 'motorcycle' as VehicleType,
+    plateNumber: '',
+  });
   const [authError, setAuthError] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
 
@@ -424,6 +431,35 @@ export default function App() {
     }
   };
 
+  const registerDriver = async () => {
+    setAuthError('');
+    setAuthLoading(true);
+    try {
+      const res = await apiRequest<{ token: string; user: UserProfile }>(
+        '/api/auth/register',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            name: authForm.name.trim(),
+            email: authForm.email.trim(),
+            password: authForm.password,
+            phone: authForm.phone.trim(),
+            role: 'driver',
+            vehicleType: authForm.vehicleType,
+            plateNumber: authForm.plateNumber.trim(),
+            lang,
+          }),
+        }
+      );
+      localStorage.setItem('carto_driver_token', res.token);
+      setToken(res.token);
+    } catch (err) {
+      setAuthError((err as Error).message);
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
   const handleLogout = () => {
     setAutoDriving(false);
     if (watchIdRef.current != null) {
@@ -644,13 +680,102 @@ export default function App() {
             </div>
           )}
 
+          <div className="grid grid-cols-2 gap-2 bg-slate-800/80 p-1 rounded-2xl">
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode('login');
+                setAuthError('');
+              }}
+              className={`py-2 rounded-xl text-xs font-extrabold transition ${
+                authMode === 'login'
+                  ? 'bg-emerald-500 text-slate-950'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              {lang === 'ar' ? 'تسجيل الدخول' : 'Rider Sign In'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode('register');
+                setAuthError('');
+              }}
+              className={`py-2 rounded-xl text-xs font-extrabold transition ${
+                authMode === 'register'
+                  ? 'bg-emerald-500 text-slate-950'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              {lang === 'ar' ? 'انضم ككابتن جديد' : 'Register Rider'}
+            </button>
+          </div>
+
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              loginWithCredentials(authForm.email, authForm.password);
+              if (authMode === 'login') {
+                loginWithCredentials(authForm.email, authForm.password);
+              } else {
+                registerDriver();
+              }
             }}
             className="space-y-3"
           >
+            {authMode === 'register' && (
+              <>
+                <input
+                  type="text"
+                  required
+                  placeholder={lang === 'ar' ? 'الاسم الكامل' : 'Full Name'}
+                  value={authForm.name}
+                  onChange={(e) => setAuthForm({ ...authForm, name: e.target.value })}
+                  className="w-full px-4 py-3 rounded-xl bg-slate-800 border border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="tel"
+                    required
+                    placeholder={lang === 'ar' ? 'رقم الهاتف' : 'Phone Number'}
+                    value={authForm.phone}
+                    onChange={(e) => setAuthForm({ ...authForm, phone: e.target.value })}
+                    className="px-3 py-3 rounded-xl bg-slate-800 border border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                  <select
+                    value={authForm.vehicleType}
+                    onChange={(e) =>
+                      setAuthForm({
+                        ...authForm,
+                        vehicleType: e.target.value as VehicleType,
+                      })
+                    }
+                    className="px-3 py-3 rounded-xl bg-slate-800 border border-slate-700 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  >
+                    <option value="motorcycle">
+                      {lang === 'ar' ? '🛵 موتوسيكل' : '🛵 Motorcycle'}
+                    </option>
+                    <option value="car">
+                      {lang === 'ar' ? '🚗 سيارة' : '🚗 Car'}
+                    </option>
+                    <option value="bicycle">
+                      {lang === 'ar' ? '🚲 دراجة' : '🚲 Bicycle'}
+                    </option>
+                  </select>
+                </div>
+                <input
+                  type="text"
+                  required
+                  placeholder={
+                    lang === 'ar' ? 'رقم اللوحة (مثال: س ب ع 482)' : 'Plate Number (e.g. ABC-482)'
+                  }
+                  value={authForm.plateNumber}
+                  onChange={(e) =>
+                    setAuthForm({ ...authForm, plateNumber: e.target.value })
+                  }
+                  className="w-full px-4 py-3 rounded-xl bg-slate-800 border border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+              </>
+            )}
             <input
               type="email"
               required
@@ -662,6 +787,7 @@ export default function App() {
             <input
               type="password"
               required
+              minLength={6}
               placeholder={lang === 'ar' ? 'كلمة المرور' : 'Password'}
               value={authForm.password}
               onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })}
@@ -670,45 +796,17 @@ export default function App() {
             <button
               type="submit"
               disabled={authLoading}
-              className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-extrabold text-sm"
+              className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-extrabold text-sm disabled:opacity-60 transition"
             >
-              {lang === 'ar' ? 'دخول الكابتن' : 'Rider Sign In'}
+              {authMode === 'login'
+                ? lang === 'ar'
+                  ? 'دخول الكابتن'
+                  : 'Rider Sign In'
+                : lang === 'ar'
+                ? 'تسجيل حساب كابتن'
+                : 'Create Rider Account'}
             </button>
           </form>
-
-          <div className="space-y-2 pt-2 border-t border-slate-800">
-            <div className="text-xs font-bold text-slate-400 flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-              {lang === 'ar'
-                ? 'دخول سريع لحسابات الدليفري التجريبية:'
-                : 'Quick Demo Rider Login:'}
-            </div>
-            <div className="grid grid-cols-1 gap-2">
-              {[
-                {
-                  email: 'driver1@carto.app',
-                  label: '🛵 كريم السريع (موتوسيكل - وسط البلد)',
-                },
-                {
-                  email: 'driver2@carto.app',
-                  label: '🚗 محمود طارق (سيارة - الزمالك)',
-                },
-                {
-                  email: 'driver3@carto.app',
-                  label: '🚲 يوسف علي (دراجة - جاردن سيتي)',
-                },
-              ].map((d) => (
-                <button
-                  key={d.email}
-                  onClick={() => loginWithCredentials(d.email, 'carto123')}
-                  disabled={authLoading}
-                  className="w-full py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-start text-xs font-bold border border-slate-700 transition"
-                >
-                  {d.label}
-                </button>
-              ))}
-            </div>
-          </div>
 
           <div className="pt-2 border-t border-slate-800">
             <InstallAppButton lang={lang} variant="auth" />

@@ -91,10 +91,14 @@ export function createOrdersRouter(ordersService: OrdersService): Router {
   );
 
   router.get('/orders', requireAuth, (req: AuthenticatedRequest, res) => {
+    const limit = Number(req.query.limit);
+    const offset = Number(req.query.offset);
     const orders = ordersService.listOrdersForActor({
       userId: req.auth!.userId,
       role: req.auth!.role,
       storeId: req.auth!.storeId ?? null,
+      limit: Number.isFinite(limit) ? limit : 50,
+      offset: Number.isFinite(offset) ? offset : 0,
     });
     res.json({ orders });
   });

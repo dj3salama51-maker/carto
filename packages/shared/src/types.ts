@@ -325,8 +325,51 @@ export interface QuickCartBundleItem {
   imageEmoji: string;
 }
 
+export type AIProviderType = 'gemini' | 'groq' | 'openai';
+
+export interface AIApiKeyRecord {
+  id: string;
+  label: string;
+  provider: AIProviderType;
+  maskedKey: string;
+  model: string;
+  isActive: boolean;
+  priority: number;
+  requestCount: number;
+  errorCount: number;
+  lastUsedAt: string | null;
+  lastError: string | null;
+  cooldownUntil: string | null;
+  createdAt: string;
+}
+
+export interface WalletTopUpRequest {
+  id: string;
+  userId: string;
+  userName?: string;
+  userPhone?: string;
+  amount: number;
+  method: 'instapay' | 'vodafone_cash' | 'orange_cash' | 'etisalat_cash' | 'bank';
+  referenceCode: string;
+  senderInfo: string;
+  status: 'pending' | 'approved' | 'rejected';
+  adminNote: string;
+  createdAt: string;
+  processedAt: string | null;
+}
+
+export interface PaymentReceivingConfig {
+  instapayHandle: string;
+  vodafoneCashNumber: string;
+  bankAccountInfo: string;
+  paymobEnabled: boolean;
+  stripeEnabled: boolean;
+  minTopUpEgp: number;
+}
+
 export interface AIChatResponse {
-  provider: 'local' | 'gemini' | 'openai';
+  provider: 'local' | 'gemini' | 'groq' | 'openai';
+  usedKeyLabel?: string;
   reply: string;
   detectedIntent: {
     categories: StoreCategory[];
@@ -356,12 +399,15 @@ export interface SystemMetrics {
   totalStores: number;
   totalProducts: number;
   avgDispatchDistanceKm: number;
-  aiProvider: 'local' | 'gemini' | 'openai';
+  aiProvider: 'local' | 'gemini' | 'groq' | 'openai';
   geminiConfigured: boolean;
+  groqConfigured?: boolean;
   openaiConfigured: boolean;
   connectedSockets: number;
   activeZones?: number;
   pendingPayouts?: number;
+  pendingTopups?: number;
+  activeAiKeys?: number;
   phase?: number;
 }
 

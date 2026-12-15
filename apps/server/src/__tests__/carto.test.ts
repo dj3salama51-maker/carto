@@ -5,11 +5,13 @@ import { io as ioClient } from 'socket.io-client';
 import {
   haversineDistanceKm,
   scoreDriverCandidate,
+  type AIApiKeyRecord,
   type AIChatResponse,
   type DriverProfile,
   type GeocodeResult,
   type Order,
   type OrderMessage,
+  type PaymentReceivingConfig,
   type Product,
   type PromoCode,
   type SavedAddress,
@@ -17,8 +19,11 @@ import {
   type SystemMetrics,
   type UserProfile,
   type DriverMatchCandidate,
+  type WalletSummary,
+  type WalletTopUpRequest,
 } from '@carto/shared';
 import { createApp } from '../app.js';
+import { config } from '../core/config.js';
 import { LocalSmartAIProvider } from '../modules/ai/local.provider.js';
 
 describe('Carto Core Geo & Scoring', () => {
@@ -95,7 +100,7 @@ describe('Carto Core Geo & Scoring', () => {
 
 describe('Carto Hybrid AI Local Provider', () => {
   it('handles Arabic healthy food query and English pharmacy query', async () => {
-    const instance = createApp({ dbPath: ':memory:' });
+    const instance = createApp({ dbPath: ':memory:', seedDemo: true });
     try {
       const prefs = instance.services.preferencesService.getUserPreferences('user-customer-1');
       const stores = instance.db
@@ -185,7 +190,7 @@ describe('Carto End-to-End Pro API Lifecycle', () => {
   let adminToken = '';
 
   before(async () => {
-    appCtx = createApp({ dbPath: ':memory:' });
+    appCtx = createApp({ dbPath: ':memory:', seedDemo: true });
     await new Promise<void>((resolve) => {
       appCtx.httpServer.listen(0, '127.0.0.1', () => resolve());
     });
@@ -1038,5 +1043,461 @@ describe('Carto End-to-End Pro API Lifecycle', () => {
       headers: { Authorization: `Bearer ${adminToken}` },
     });
     assert.equal(delZoneRes.status, 200);
+  });
+});
+
+describe('Carto Production Readiness & Multi-API AI Pool', () => {
+  let appCtx: ReturnType<typeof createApp>;
+  let baseUrl: string;
+  let adminToken = '';
+
+  before(async () => {
+    appCtx = createApp({ dbPath: ':memory:', seedDemo: false });
+    await new Promise<void>((resolve) => {
+      appCtx.httpServer.listen(0, '127.0.0.1', () => resolve());
+    });
+    const addr = appCtx.httpServer.address() as AddressInfo;
+    baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: config.adminEmail,
+        password: config.adminPassword,
+      }),
+    });
+    assert.equal(loginRes.status, 200);
+    adminToken = ((await loginRes.json()) as { token: string }).token;
+  });
+
+  after(async () => {
+    await appCtx.close();
+  });
+
+  it('boots cleanly without demo stores/customers/drivers and enforces real top-up verification', async () => {
+    const storesRes = await fetch(`${baseUrl}/api/stores`);
+    assert.equal(storesRes.status, 200);
+    const storesJson = (await storesRes.json()) as { stores: Store[] };
+    assert.equal(storesJson.stores.length, 0);
+
+    // Demo login must fail cleanly
+    const demoFail = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'customer@carto.app', password: 'carto123' }),
+    });
+    assert.equal(demoFail.status, 401);
+
+    // Register real customer (starts with 0 balance)
+    const regRes = await fetch(`${baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Real Buyer',
+        email: 'buyer@example.com',
+        password: 'Password123',
+        phone: '+201099887766',
+        role: 'customer',
+        lang: 'ar',
+      }),
+    });
+    assert.equal(regRes.status, 201);
+    const customerToken = ((await regRes.json()) as { token: string }).token;
+
+    // Self-minting POST /api/wallet/topup must be blocked (403) in production mode
+    const fakeTopupRes = await fetch(`${baseUrl}/api/wallet/topup`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${customerToken}`,
+      },
+      body: JSON.stringify({ amount: 500 }),
+    });
+    assert.equal(fakeTopupRes.status, 403);
+
+    // Admin sets payment receiving details
+    const cfgSaveRes = await fetch(`${baseUrl}/api/admin/payment-config`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({
+        instapayHandle: 'carto.pay@instapay',
+        vodafoneCashNumber: '01012345678',
+        bankAccountInfo: 'NBE EG00123456',
+        minTopUpEgp: 25,
+      }),
+    });
+    assert.equal(cfgSaveRes.status, 200);
+
+    const cfgReadRes = await fetch(`${baseUrl}/api/wallet/payment-config`, {
+      headers: { Authorization: `Bearer ${customerToken}` },
+    });
+    assert.equal(cfgReadRes.status, 200);
+    const cfgJson = (await cfgReadRes.json()) as { config: PaymentReceivingConfig };
+    assert.equal(cfgJson.config.instapayHandle, 'carto.pay@instapay');
+
+    // Customer submits real transfer verification request
+    const reqTopupRes = await fetch(`${baseUrl}/api/wallet/topup-request`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${customerToken}`,
+      },
+      body: JSON.stringify({
+        amount: 350,
+        method: 'instapay',
+        referenceCode: 'REF-REAL-9911',
+        senderInfo: 'buyer@instapay',
+      }),
+    });
+    assert.equal(reqTopupRes.status, 201);
+    const createdReq = ((await reqTopupRes.json()) as { request: WalletTopUpRequest }).request;
+    assert.equal(createdReq.status, 'pending');
+
+    // Duplicate reference code must be rejected
+    const dupReqRes = await fetch(`${baseUrl}/api/wallet/topup-request`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${customerToken}`,
+      },
+      body: JSON.stringify({
+        amount: 350,
+        method: 'instapay',
+        referenceCode: 'REF-REAL-9911',
+        senderInfo: 'buyer@instapay',
+      }),
+    });
+    assert.ok(dupReqRes.status === 400 || dupReqRes.status === 409);
+
+    // Admin approves request -> credits wallet atomically
+    const approveRes = await fetch(`${baseUrl}/api/admin/topups/${createdReq.id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({ status: 'approved' }),
+    });
+    assert.equal(approveRes.status, 200);
+
+    const walletAfterRes = await fetch(`${baseUrl}/api/wallet`, {
+      headers: { Authorization: `Bearer ${customerToken}` },
+    });
+    assert.equal(walletAfterRes.status, 200);
+    const walletJson = (await walletAfterRes.json()) as { wallet: WalletSummary };
+    assert.equal(walletJson.wallet.balance, 350);
+  });
+
+  it('enforces store open & item availability rules, cancellation locks, multi-API AI pool, and merchant provisioning', async () => {
+    // 1. Register customer & driver
+    const custReg = await fetch(`${baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Order Guard Customer',
+        email: 'guard@example.com',
+        password: 'Password123',
+        phone: '+201055551111',
+        role: 'customer',
+      }),
+    });
+    const custToken = ((await custReg.json()) as { token: string }).token;
+
+    const drvReg = await fetch(`${baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Real Driver',
+        email: 'realdriver@example.com',
+        password: 'Password123',
+        phone: '+201055552222',
+        role: 'driver',
+        vehicleType: 'motorcycle',
+        plateNumber: 'CAI-777',
+      }),
+    });
+    assert.equal(drvReg.status, 201);
+    const drvToken = ((await drvReg.json()) as { token: string }).token;
+    await fetch(`${baseUrl}/api/drivers/me/gps`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${drvToken}`,
+      },
+      body: JSON.stringify({ lat: 30.045, lng: 31.236, isOnline: true, source: 'live' }),
+    });
+
+    // 2. Admin creates closed store + available & unavailable items
+    const storeCreateRes = await fetch(`${baseUrl}/api/admin/stores`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({
+        nameAr: 'مطعم الإنتاج',
+        nameEn: 'Prod Kitchen',
+        descriptionAr: 'مأكولات طازجة',
+        descriptionEn: 'Fresh meals',
+        category: 'restaurant',
+        lat: 30.0448,
+        lng: 31.2358,
+        addressAr: 'القاهرة',
+        addressEn: 'Cairo',
+        isOpen: false,
+      }),
+    });
+    assert.equal(storeCreateRes.status, 201);
+    const createdStore = ((await storeCreateRes.json()) as { store: Store }).store;
+
+    const availProdRes = await fetch(`${baseUrl}/api/admin/products`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({
+        storeId: createdStore.id,
+        nameAr: 'وجبة شاورما متاحة',
+        nameEn: 'Available Shawarma Meal',
+        descriptionAr: 'وجبة طازجة متاحة',
+        descriptionEn: 'Fresh meal',
+        price: 120,
+        isAvailable: true,
+      }),
+    });
+    const availProd = ((await availProdRes.json()) as { product: Product }).product;
+
+    const unavailProdRes = await fetch(`${baseUrl}/api/admin/products`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({
+        storeId: createdStore.id,
+        nameAr: 'صنف غير متاح',
+        nameEn: 'Out Of Stock Burger',
+        descriptionAr: 'نفد',
+        descriptionEn: 'Sold out',
+        price: 90,
+        isAvailable: false,
+      }),
+    });
+    const unavailProd = ((await unavailProdRes.json()) as { product: Product }).product;
+
+    // Ordering from closed store must fail (400)
+    const closedOrderRes = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${custToken}`,
+      },
+      body: JSON.stringify({
+        storeId: createdStore.id,
+        items: [{ productId: availProd.id, quantity: 1 }],
+        deliveryAddress: 'Cairo',
+        deliveryLat: 30.0444,
+        deliveryLng: 31.2357,
+      }),
+    });
+    assert.equal(closedOrderRes.status, 400);
+
+    // Re-open store -> ordering unavailable item must still fail (400)
+    const reopenRes = await fetch(`${baseUrl}/api/admin/stores/${createdStore.id}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({ isOpen: true }),
+    });
+    assert.equal(reopenRes.status, 200);
+
+    const unavailOrderRes = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${custToken}`,
+      },
+      body: JSON.stringify({
+        storeId: createdStore.id,
+        items: [{ productId: unavailProd.id, quantity: 1 }],
+        deliveryAddress: 'Cairo',
+        deliveryLat: 30.0444,
+        deliveryLng: 31.2357,
+      }),
+    });
+    assert.equal(unavailOrderRes.status, 400);
+
+    // Ordering available item succeeds & assigns real driver
+    const okOrderRes = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${custToken}`,
+      },
+      body: JSON.stringify({
+        storeId: createdStore.id,
+        items: [{ productId: availProd.id, quantity: 1 }],
+        deliveryAddress: 'Cairo',
+        deliveryLat: 30.0444,
+        deliveryLng: 31.2357,
+      }),
+    });
+    assert.equal(okOrderRes.status, 201);
+    const createdOrder = ((await okOrderRes.json()) as { order: Order }).order;
+
+    // Driver moves order through picked_up -> customer cannot cancel once picked up
+    for (const st of ['accepted', 'picked_up'] as const) {
+      await fetch(`${baseUrl}/api/orders/${createdOrder.id}/status`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${drvToken}`,
+        },
+        body: JSON.stringify({ status: st }),
+      });
+    }
+    const cancelAfterPickupRes = await fetch(`${baseUrl}/api/orders/${createdOrder.id}/status`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${custToken}`,
+      },
+      body: JSON.stringify({ status: 'cancelled' }),
+    });
+    assert.equal(cancelAfterPickupRes.status, 400);
+
+    // 3. Multi-API AI Key Pool (Gemini + Groq) CRUD, masked keys & grounded AI suggestions
+    const addGeminiRes = await fetch(`${baseUrl}/api/admin/ai-keys`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({
+        label: 'Gemini Key #1',
+        provider: 'gemini',
+        apiKey: 'AIzaSyFakeKeyForPoolVerification1234',
+        priority: 1,
+      }),
+    });
+    assert.equal(addGeminiRes.status, 201);
+
+    const addGroqRes = await fetch(`${baseUrl}/api/admin/ai-keys`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({
+        label: 'Groq Key #1',
+        provider: 'groq',
+        apiKey: 'gsk_FakeGroqKeyForPoolVerification9876',
+        priority: 2,
+      }),
+    });
+    assert.equal(addGroqRes.status, 201);
+
+    const listKeysRes = await fetch(`${baseUrl}/api/admin/ai-keys`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(listKeysRes.status, 200);
+    const keysJson = (await listKeysRes.json()) as { keys: AIApiKeyRecord[] };
+    assert.equal(keysJson.keys.length, 2);
+    assert.ok(!keysJson.keys.some((k) => k.maskedKey.includes('FakeKeyForPoolVerification')));
+
+    // Disable invalid test keys and verify AI robot assistant returns strictly available items
+    for (const k of keysJson.keys) {
+      await fetch(`${baseUrl}/api/admin/ai-keys/${k.id}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ isActive: false }),
+      });
+    }
+
+    const aiChatRes = await fetch(`${baseUrl}/api/ai/chat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${custToken}`,
+      },
+      body: JSON.stringify({
+        message: 'عاوز وجبة شاورما متاحة',
+        lat: 30.0444,
+        lng: 31.2357,
+        lang: 'ar',
+      }),
+    });
+    assert.equal(aiChatRes.status, 200);
+    const aiChatJson = (await aiChatRes.json()) as AIChatResponse;
+    assert.ok(aiChatJson.suggestedProducts.every((r) => r.product.id !== unavailProd.id));
+    assert.ok(aiChatJson.suggestedProducts.some((r) => r.product.id === availProd.id));
+
+    // Clean up AI keys
+    for (const k of keysJson.keys) {
+      await fetch(`${baseUrl}/api/admin/ai-keys/${k.id}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+    }
+
+    // 4. Provision real merchant & change admin password
+    const merchCreateRes = await fetch(`${baseUrl}/api/admin/merchants`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({
+        name: 'Prod Store Manager',
+        email: 'manager@prodkitchen.com',
+        password: 'StrongPass123',
+        phone: '+201077778888',
+        storeId: createdStore.id,
+      }),
+    });
+    assert.equal(merchCreateRes.status, 201);
+
+    const merchLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'manager@prodkitchen.com',
+        password: 'StrongPass123',
+      }),
+    });
+    assert.equal(merchLoginRes.status, 200);
+
+    const pwRes = await fetch(`${baseUrl}/api/auth/me/password`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({
+        currentPassword: config.adminPassword,
+        newPassword: 'NewAdminPass!2026',
+      }),
+    });
+    assert.equal(pwRes.status, 200);
+
+    const adminNewLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: config.adminEmail,
+        password: 'NewAdminPass!2026',
+      }),
+    });
+    assert.equal(adminNewLoginRes.status, 200);
   });
 });

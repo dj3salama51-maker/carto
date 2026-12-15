@@ -132,32 +132,49 @@ export function createCatalogRouter(db: CartoDb): Router {
     const lng = Number(req.query.lng);
     const coords =
       Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : undefined;
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const offset = (page - 1) * limit;
 
-    const rows = db.prepare('SELECT * FROM stores').all() as unknown as StoreRow[];
-    let stores = rows.map((row) => mapStoreRow(row, coords));
+    const conditions: string[] = [];
+    const params: Array<string | number> = [];
 
     if (category && category !== 'all') {
-      stores = stores.filter((s) => s.category === category);
+      conditions.push('category = ?');
+      params.push(category);
     }
-
     if (search) {
-      stores = stores.filter(
-        (s) =>
-          s.nameAr.toLowerCase().includes(search) ||
-          s.nameEn.toLowerCase().includes(search) ||
-          s.descriptionAr.toLowerCase().includes(search) ||
-          s.descriptionEn.toLowerCase().includes(search) ||
-          s.tags.some((t) => t.toLowerCase().includes(search))
+      conditions.push(
+        '(LOWER(name_ar) LIKE ? OR LOWER(name_en) LIKE ? OR LOWER(description_ar) LIKE ? OR LOWER(description_en) LIKE ? OR LOWER(tags_json) LIKE ?)'
+      );
+      const like = `%${search}%`;
+      params.push(like, like, like, like, like);
+    }
+    const radiusKm = Number(req.query.radiusKm);
+    if (coords && Number.isFinite(radiusKm) && radiusKm > 0) {
+      const latDelta = radiusKm / 111;
+      const lngDelta = radiusKm / (111 * Math.max(0.2, Math.cos((coords.lat * Math.PI) / 180)));
+      conditions.push('lat BETWEEN ? AND ? AND lng BETWEEN ? AND ?');
+      params.push(
+        coords.lat - latDelta,
+        coords.lat + latDelta,
+        coords.lng - lngDelta,
+        coords.lng + lngDelta
       );
     }
 
-    if (coords) {
-      stores.sort((a, b) => (a.distanceKm ?? 999) - (b.distanceKm ?? 999));
-    } else {
-      stores.sort((a, b) => b.rating - a.rating);
-    }
+    const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const orderSql = coords
+      ? 'ORDER BY ((lat - ?) * (lat - ?) + (lng - ?) * (lng - ?)) ASC'
+      : 'ORDER BY rating DESC';
+    const orderParams = coords ? [coords.lat, coords.lat, coords.lng, coords.lng] : [];
 
-    res.json({ stores });
+    const rows = db
+      .prepare(`SELECT * FROM stores ${whereSql} ${orderSql} LIMIT ? OFFSET ?`)
+      .all(...params, ...orderParams, limit, offset) as unknown as StoreRow[];
+
+    const stores = rows.map((row) => mapStoreRow(row, coords));
+    res.json({ stores, page, limit });
   });
 
   router.get('/stores/:id', (req, res) => {
@@ -194,6 +211,32 @@ export function createCatalogRouter(db: CartoDb): Router {
     const lng = Number(req.query.lng);
     const coords =
       Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : undefined;
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const offset = (page - 1) * limit;
+
+    const conditions = ['p.is_available = 1'];
+    const params: Array<string | number> = [];
+
+    if (category && category !== 'all') {
+      conditions.push('p.category = ?');
+      params.push(category);
+    }
+    if (tag) {
+      conditions.push('LOWER(p.tags_json) LIKE ?');
+      params.push(`%"${tag}"%`);
+    }
+    if (Number.isFinite(maxPrice) && maxPrice > 0) {
+      conditions.push('p.price <= ?');
+      params.push(maxPrice);
+    }
+    if (search) {
+      conditions.push(
+        '(LOWER(p.name_ar) LIKE ? OR LOWER(p.name_en) LIKE ? OR LOWER(p.description_ar) LIKE ? OR LOWER(p.description_en) LIKE ? OR LOWER(p.tags_json) LIKE ?)'
+      );
+      const like = `%${search}%`;
+      params.push(like, like, like, like, like);
+    }
 
     const rows = db
       .prepare(`
@@ -201,33 +244,14 @@ export function createCatalogRouter(db: CartoDb): Router {
                s.lat AS store_lat, s.lng AS store_lng
         FROM products p
         JOIN stores s ON p.store_id = s.id
-        WHERE p.is_available = 1
+        WHERE ${conditions.join(' AND ')}
+        ORDER BY p.popular DESC, p.rating DESC
+        LIMIT ? OFFSET ?
       `)
-      .all() as unknown as ProductRow[];
+      .all(...params, limit, offset) as unknown as ProductRow[];
 
-    let products = rows.map((row) => mapProductRow(row, coords));
-
-    if (category && category !== 'all') {
-      products = products.filter((p) => p.category === category);
-    }
-    if (tag) {
-      products = products.filter((p) => p.tags.some((t) => t.toLowerCase() === tag));
-    }
-    if (Number.isFinite(maxPrice) && maxPrice > 0) {
-      products = products.filter((p) => p.price <= maxPrice);
-    }
-    if (search) {
-      products = products.filter(
-        (p) =>
-          p.nameAr.toLowerCase().includes(search) ||
-          p.nameEn.toLowerCase().includes(search) ||
-          p.descriptionAr.toLowerCase().includes(search) ||
-          p.descriptionEn.toLowerCase().includes(search) ||
-          p.tags.some((t) => t.toLowerCase().includes(search))
-      );
-    }
-
-    res.json({ products });
+    const products = rows.map((row) => mapProductRow(row, coords));
+    res.json({ products, page, limit });
   });
 
   return router;

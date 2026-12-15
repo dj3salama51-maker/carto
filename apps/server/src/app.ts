@@ -33,6 +33,7 @@ import { attachSocketServer } from './realtime/socket.js';
 
 export interface CreateAppOptions {
   dbPath?: string;
+  seedDemo?: boolean;
 }
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
@@ -75,14 +76,20 @@ function mountSpaApp(
 }
 
 export function createApp(options?: CreateAppOptions) {
+  const seedDemo = options?.seedDemo ?? config.seedDemoData;
   const db = createDatabase(options?.dbPath ?? config.dbPath);
-  seedDatabase(db);
+  seedDatabase(db, { seedDemo });
 
   const events = new EventBus();
   const app = express();
   const httpServer = http.createServer(app);
   const io = attachSocketServer(httpServer, events);
 
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    next();
+  });
   app.use(cors({ origin: config.corsOrigin }));
   app.use(express.json({ limit: '1mb' }));
   app.use('/api', createRateLimiter({ windowMs: 60_000, maxRequests: 600, keyPrefix: 'api' }));
@@ -131,7 +138,7 @@ export function createApp(options?: CreateAppOptions) {
   app.use('/api', createGeoRouter(geoService));
   app.use('/api', createZonesRouter(zonesService));
   app.use('/api', createNotificationsRouter(notificationsService));
-  app.use('/api', createWalletRouter(walletService, notificationsService));
+  app.use('/api', createWalletRouter(walletService, notificationsService, seedDemo));
   app.use('/api', createOrdersRouter(ordersService));
   app.use('/api', createMerchantRouter(db, ordersService));
   app.use('/api', createAIRouter(aiService));
@@ -147,6 +154,20 @@ export function createApp(options?: CreateAppOptions) {
   mountSpaApp(app, '/merchant', path.join(appsRootDir, 'merchant', 'dist'));
   mountSpaApp(app, '/admin', path.join(appsRootDir, 'admin', 'dist'));
   mountSpaApp(app, '/', path.join(appsRootDir, 'customer', 'dist'));
+
+  app.use(
+    (
+      err: Error,
+      _req: express.Request,
+      res: express.Response,
+      _next: express.NextFunction
+    ) => {
+      console.error('[Carto Server Error]', err.message);
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Internal server error' });
+      }
+    }
+  );
 
   const close = async () => {
     await new Promise<void>((resolve) => {
