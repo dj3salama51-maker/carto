@@ -3,11 +3,14 @@ import {
   type Coordinates,
   type DriverMatchCandidate,
   type DriverProfile,
+  type GpsSource,
   type VehicleType,
 } from '@carto/shared';
 import type { CartoDb } from '../../core/db/database.js';
 import { DRIVER_OFFSETS, STORE_OFFSETS } from '../../core/db/seed.js';
 import type { EventBus } from '../../core/events.js';
+
+const LIVE_GPS_TTL_MS = 10 * 60 * 1000;
 
 interface DriverJoinRow {
   user_id: string;
@@ -25,6 +28,8 @@ interface DriverJoinRow {
   rating: number;
   completed_trips: number;
   total_earnings: number;
+  gps_source?: GpsSource;
+  last_live_gps_at?: string | null;
   updated_at: string;
 }
 
@@ -45,8 +50,17 @@ function mapDriverRow(row: DriverJoinRow): DriverProfile {
     rating: row.rating,
     completedTrips: row.completed_trips,
     totalEarnings: row.total_earnings,
+    gpsSource: row.gps_source ?? 'stored',
+    lastLiveGpsAt: row.last_live_gps_at ?? null,
     updatedAt: row.updated_at,
   };
+}
+
+export function isFreshLiveGps(driver: Pick<DriverProfile, 'gpsSource' | 'lastLiveGpsAt'>): boolean {
+  if (driver.gpsSource !== 'live' || !driver.lastLiveGpsAt) return false;
+  const ts = Date.parse(driver.lastLiveGpsAt);
+  if (!Number.isFinite(ts)) return false;
+  return Date.now() - ts <= LIVE_GPS_TTL_MS;
 }
 
 export class GeoService {
@@ -88,19 +102,38 @@ export class GeoService {
 
   updateDriverLocation(
     driverId: string,
-    input: { lat: number; lng: number; heading?: number; speedKmh?: number }
+    input: {
+      lat: number;
+      lng: number;
+      heading?: number;
+      speedKmh?: number;
+      source?: 'live' | 'manual';
+    }
   ): DriverProfile | null {
     const now = new Date().toISOString();
     const heading = input.heading ?? 0;
     const speedKmh = input.speedKmh ?? 0;
+    const source: GpsSource = input.source === 'live' ? 'live' : 'manual';
 
-    this.db
-      .prepare(`
-        UPDATE drivers
-        SET lat = ?, lng = ?, heading = ?, speed_kmh = ?, updated_at = ?
-        WHERE user_id = ?
-      `)
-      .run(input.lat, input.lng, heading, speedKmh, now, driverId);
+    if (source === 'live') {
+      this.db
+        .prepare(`
+          UPDATE drivers
+          SET lat = ?, lng = ?, heading = ?, speed_kmh = ?,
+              gps_source = 'live', last_live_gps_at = ?, updated_at = ?
+          WHERE user_id = ?
+        `)
+        .run(input.lat, input.lng, heading, speedKmh, now, now, driverId);
+    } else {
+      this.db
+        .prepare(`
+          UPDATE drivers
+          SET lat = ?, lng = ?, heading = ?, speed_kmh = ?,
+              gps_source = 'manual', updated_at = ?
+          WHERE user_id = ?
+        `)
+        .run(input.lat, input.lng, heading, speedKmh, now, driverId);
+    }
 
     this.events.emit('driver:location', {
       driverId,
@@ -151,7 +184,7 @@ export class GeoService {
   ): DriverMatchCandidate[] {
     const excludeSet = new Set(options?.excludeDriverIds ?? []);
 
-    // Also exclude drivers who already have an active or pending-acceptance order
+    // Exclude drivers who already have an active or pending-acceptance order
     const busyRows = this.db
       .prepare(`
         SELECT DISTINCT driver_id
@@ -164,11 +197,15 @@ export class GeoService {
       excludeSet.add(row.driver_id);
     }
 
-    const candidates = this.listDrivers({ onlineOnly: true, availableOnly: true }).filter(
+    const eligible = this.listDrivers({ onlineOnly: true, availableOnly: true }).filter(
       (d) => !excludeSet.has(d.userId)
     );
 
-    const scored: DriverMatchCandidate[] = candidates.map((d) => {
+    // Prioritize drivers actively streaming direct live GPS over stale stored/seed coordinates
+    const livePool = eligible.filter((d) => isFreshLiveGps(d));
+    const pool = livePool.length > 0 ? livePool : eligible;
+
+    const scored: DriverMatchCandidate[] = pool.map((d) => {
       const result = scoreDriverCandidate({
         driverLoc: { lat: d.lat, lng: d.lng },
         storeLoc,
@@ -193,6 +230,8 @@ export class GeoService {
         totalTripKm: result.totalTripKm,
         etaMinutes: result.etaMinutes,
         score: result.score,
+        gpsSource: d.gpsSource,
+        lastLiveGpsAt: d.lastLiveGpsAt,
       };
     });
 
@@ -202,7 +241,8 @@ export class GeoService {
 
   /**
    * Moves demo stores and demo drivers around a chosen GPS center so users anywhere
-   * can test real GPS proximity & nearest-driver dispatch right in their neighborhood.
+   * can test proximity & nearest-driver dispatch right in their neighborhood,
+   * without overwriting drivers currently broadcasting real live GPS.
    */
   relocateDemoFleet(centerLat: number, centerLng: number): {
     storesUpdated: number;
@@ -225,9 +265,13 @@ export class GeoService {
     }
 
     const updateDriver = this.db.prepare(
-      'UPDATE drivers SET lat = ?, lng = ?, updated_at = ? WHERE user_id = ?'
+      "UPDATE drivers SET lat = ?, lng = ?, gps_source = 'stored', updated_at = ? WHERE user_id = ?"
     );
     for (const offset of DRIVER_OFFSETS) {
+      const profile = this.getDriverProfile(offset.id);
+      if (profile && isFreshLiveGps(profile)) {
+        continue;
+      }
       const lat = centerLat + offset.dLat;
       const lng = centerLng + offset.dLng;
       const res = updateDriver.run(lat, lng, now, offset.id);

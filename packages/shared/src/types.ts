@@ -50,6 +50,9 @@ export interface UserProfile {
   role: UserRole;
   lang: LanguageCode;
   createdAt: string;
+  lastLat?: number | null;
+  lastLng?: number | null;
+  lastAddress?: string | null;
 }
 
 export interface SavedAddress extends AddressDetails {
@@ -109,6 +112,8 @@ export interface Product {
   storeDistanceKm?: number;
 }
 
+export type GpsSource = 'live' | 'manual' | 'stored';
+
 export interface DriverProfile {
   userId: string;
   name: string;
@@ -125,6 +130,8 @@ export interface DriverProfile {
   rating: number;
   completedTrips: number;
   totalEarnings: number;
+  gpsSource?: GpsSource;
+  lastLiveGpsAt?: string | null;
   updatedAt: string;
 }
 
@@ -142,6 +149,8 @@ export interface DriverMatchCandidate {
   totalTripKm: number;
   etaMinutes: number;
   score: number;
+  gpsSource?: GpsSource;
+  lastLiveGpsAt?: string | null;
 }
 
 export interface OrderItem {
@@ -162,6 +171,7 @@ export interface DispatchScoreInfo {
   score: number;
   vehicleType: VehicleType;
   driverRating: number;
+  gpsSource?: GpsSource;
   reasonAr: string;
   reasonEn: string;
 }

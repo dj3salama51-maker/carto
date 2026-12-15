@@ -254,4 +254,12 @@ export function initSchema(db: DatabaseSync): void {
   ensureColumn(db, 'orders', 'delivery_details_json', 'TEXT');
   ensureColumn(db, 'orders', 'timeline_json', "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, 'orders', 'rating_given_json', 'TEXT');
+
+  ensureColumn(db, 'users', 'last_lat', 'REAL');
+  ensureColumn(db, 'users', 'last_lng', 'REAL');
+  ensureColumn(db, 'users', 'last_address', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'users', 'last_location_updated_at', 'TEXT');
+
+  ensureColumn(db, 'drivers', 'gps_source', "TEXT NOT NULL DEFAULT 'stored'");
+  ensureColumn(db, 'drivers', 'last_live_gps_at', 'TEXT');
 }

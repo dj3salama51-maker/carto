@@ -29,6 +29,12 @@ const loginSchema = z.object({
   password: z.string().min(1),
 });
 
+const updateLocationSchema = z.object({
+  lat: z.number().min(-90).max(90),
+  lng: z.number().min(-180).max(180),
+  address: z.string().max(240).default(''),
+});
+
 interface UserRow {
   id: string;
   email: string;
@@ -38,6 +44,9 @@ interface UserRow {
   role: UserRole;
   lang: 'ar' | 'en';
   created_at: string;
+  last_lat?: number | null;
+  last_lng?: number | null;
+  last_address?: string | null;
 }
 
 function toUserProfile(row: UserRow): UserProfile {
@@ -49,6 +58,9 @@ function toUserProfile(row: UserRow): UserProfile {
     role: row.role,
     lang: row.lang,
     createdAt: row.created_at,
+    lastLat: row.last_lat ?? null,
+    lastLng: row.last_lng ?? null,
+    lastAddress: row.last_address || null,
   };
 }
 
@@ -159,6 +171,30 @@ export function createAuthRouter(db: CartoDb): Router {
       res.status(404).json({ error: 'User not found' });
       return;
     }
+    res.json({ user: toUserProfile(row) });
+  });
+
+  router.put('/me/location', requireAuth, (req: AuthenticatedRequest, res) => {
+    const parsed = updateLocationSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid location payload' });
+      return;
+    }
+    const now = new Date().toISOString();
+    db.prepare(`
+      UPDATE users
+      SET last_lat = ?, last_lng = ?, last_address = ?, last_location_updated_at = ?
+      WHERE id = ?
+    `).run(
+      parsed.data.lat,
+      parsed.data.lng,
+      parsed.data.address.trim(),
+      now,
+      req.auth!.userId
+    );
+    const row = db
+      .prepare('SELECT * FROM users WHERE id = ?')
+      .get(req.auth!.userId) as unknown as UserRow;
     res.json({ user: toUserProfile(row) });
   });
 

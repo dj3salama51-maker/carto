@@ -329,8 +329,15 @@ export class OrdersService {
           score: chosen.score,
           vehicleType: chosen.vehicleType,
           driverRating: chosen.rating,
-          reasonAr: `الأقرب للمتجر (${chosen.distanceToStoreKm} كم • ${chosen.distanceToCustomerKm} كم منك)`,
-          reasonEn: `Nearest to store (${chosen.distanceToStoreKm} km • ${chosen.distanceToCustomerKm} km from you)`,
+          gpsSource: chosen.gpsSource,
+          reasonAr:
+            chosen.gpsSource === 'live'
+              ? `الأقرب بالـ GPS المباشر (${chosen.distanceToStoreKm} كم للمتجر • ${chosen.distanceToCustomerKm} كم منك)`
+              : `الأقرب للمتجر (${chosen.distanceToStoreKm} كم • ${chosen.distanceToCustomerKm} كم منك)`,
+          reasonEn:
+            chosen.gpsSource === 'live'
+              ? `Nearest via Live GPS (${chosen.distanceToStoreKm} km to store • ${chosen.distanceToCustomerKm} km from you)`
+              : `Nearest to store (${chosen.distanceToStoreKm} km • ${chosen.distanceToCustomerKm} km from you)`,
         }
       : null;
 
@@ -470,8 +477,15 @@ export class OrdersService {
         score: nextDriver.score,
         vehicleType: nextDriver.vehicleType,
         driverRating: nextDriver.rating,
-        reasonAr: `تحويل تلقائي للأقرب (${nextDriver.distanceToStoreKm} كم • ${nextDriver.distanceToCustomerKm} كم منك)`,
-        reasonEn: `Auto-cascaded to nearest (${nextDriver.distanceToStoreKm} km • ${nextDriver.distanceToCustomerKm} km from you)`,
+        gpsSource: nextDriver.gpsSource,
+        reasonAr:
+          nextDriver.gpsSource === 'live'
+            ? `تحويل تلقائي بالـ GPS المباشر (${nextDriver.distanceToStoreKm} كم • ${nextDriver.distanceToCustomerKm} كم منك)`
+            : `تحويل تلقائي للأقرب (${nextDriver.distanceToStoreKm} كم • ${nextDriver.distanceToCustomerKm} كم منك)`,
+        reasonEn:
+          nextDriver.gpsSource === 'live'
+            ? `Auto-cascaded via Live GPS (${nextDriver.distanceToStoreKm} km • ${nextDriver.distanceToCustomerKm} km from you)`
+            : `Auto-cascaded to nearest (${nextDriver.distanceToStoreKm} km • ${nextDriver.distanceToCustomerKm} km from you)`,
       };
 
       const nextTimeline = [

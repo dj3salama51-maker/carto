@@ -1552,8 +1552,31 @@ export default function App() {
                       {lang === 'ar' ? 'رحلة' : 'trips'} • {d.totalEarnings}{' '}
                       {lang === 'ar' ? 'ج.م' : 'EGP'}
                     </div>
-                    <div className="text-[11px] text-slate-400">
-                      GPS: {d.lat.toFixed(4)}, {d.lng.toFixed(4)}
+                    <div className="text-[11px] text-slate-400 flex items-center gap-2">
+                      <span>
+                        GPS: {d.lat.toFixed(4)}, {d.lng.toFixed(4)}
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                          d.gpsSource === 'live'
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : d.gpsSource === 'manual'
+                            ? 'bg-amber-100 text-amber-700'
+                            : 'bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        {d.gpsSource === 'live'
+                          ? lang === 'ar'
+                            ? '🟢 GPS مباشر'
+                            : '🟢 Live GPS'
+                          : d.gpsSource === 'manual'
+                          ? lang === 'ar'
+                            ? '🟡 يدوي'
+                            : '🟡 Manual'
+                          : lang === 'ar'
+                          ? '⚪ مخزّن'
+                          : '⚪ Stored'}
+                      </span>
                     </div>
                   </div>
 

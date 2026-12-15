@@ -9,6 +9,7 @@ const locationSchema = z.object({
   lng: z.number().min(-180).max(180),
   heading: z.number().min(0).max(360).optional(),
   speedKmh: z.number().min(0).max(200).optional(),
+  source: z.enum(['live', 'manual']).optional(),
 });
 
 const statusSchema = z.object({

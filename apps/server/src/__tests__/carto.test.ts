@@ -15,6 +15,8 @@ import {
   type SavedAddress,
   type Store,
   type SystemMetrics,
+  type UserProfile,
+  type DriverMatchCandidate,
 } from '@carto/shared';
 import { createApp } from '../app.js';
 import { LocalSmartAIProvider } from '../modules/ai/local.provider.js';
@@ -665,5 +667,83 @@ describe('Carto End-to-End Pro API Lifecycle', () => {
       headers: { Authorization: `Bearer ${adminToken}` },
     });
     assert.equal(delCreatedStoreRes.status, 200);
+  });
+
+  it('persists customer last location and prioritizes live direct driver GPS over stale stored coordinates', async () => {
+    // 1. Save customer's last GPS location & verify /api/auth/me returns it
+    const saveLocRes = await fetch(`${baseUrl}/api/auth/me/location`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${customerToken}`,
+      },
+      body: JSON.stringify({
+        lat: 30.1122,
+        lng: 31.3344,
+        address: 'مصر الجديدة - الكوربة',
+      }),
+    });
+    assert.equal(saveLocRes.status, 200);
+
+    const meRes = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${customerToken}` },
+    });
+    assert.equal(meRes.status, 200);
+    const meUser = ((await meRes.json()) as { user: UserProfile }).user;
+    assert.equal(meUser.lastLat, 30.1122);
+    assert.equal(meUser.lastLng, 31.3344);
+    assert.equal(meUser.lastAddress, 'مصر الجديدة - الكوربة');
+
+    // 2. Reset demo fleet to stored coordinates around Cairo
+    await fetch(`${baseUrl}/api/geo/relocate-demo-fleet`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lat: 30.0444, lng: 31.2357 }),
+    });
+
+    // Mark active orders from prior tests delivered/cancelled so all drivers are free
+    appCtx.db.exec("UPDATE orders SET status = 'delivered' WHERE status != 'delivered'");
+    appCtx.db.exec('UPDATE drivers SET is_available = 1, is_online = 1');
+
+    // 3. Driver 2 streams real LIVE GPS from a different neighborhood (even farther from Zone 1 store than stored Driver 1)
+    const liveGpsRes = await fetch(`${baseUrl}/api/drivers/me/location`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${driver2Token}`,
+      },
+      body: JSON.stringify({
+        lat: 30.08,
+        lng: 31.29,
+        speedKmh: 22,
+        source: 'live',
+      }),
+    });
+    assert.equal(liveGpsRes.status, 200);
+    const liveDriver = ((await liveGpsRes.json()) as { driver: DriverProfile }).driver;
+    assert.equal(liveDriver.gpsSource, 'live');
+
+    // Relocating demo fleet must NOT overwrite Driver 2's live GPS
+    await fetch(`${baseUrl}/api/geo/relocate-demo-fleet`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lat: 30.0444, lng: 31.2357 }),
+    });
+    const drv2Check = await fetch(`${baseUrl}/api/drivers/me/profile`, {
+      headers: { Authorization: `Bearer ${driver2Token}` },
+    });
+    const drv2After = ((await drv2Check.json()) as { driver: DriverProfile }).driver;
+    assert.equal(drv2After.lat, 30.08);
+
+    // 4. Nearest-driver lookup for Nile Grill must prioritize live-GPS Driver 2 over stale stored Driver 1
+    const candRes = await fetch(
+      `${baseUrl}/api/geo/nearest-drivers?storeLat=30.0496&storeLng=31.2398&customerLat=30.0444&customerLng=31.2357`
+    );
+    assert.equal(candRes.status, 200);
+    const candidates = (
+      (await candRes.json()) as { candidates: DriverMatchCandidate[] }
+    ).candidates;
+    assert.equal(candidates[0].driverId, 'user-driver-2');
+    assert.equal(candidates[0].gpsSource, 'live');
   });
 });

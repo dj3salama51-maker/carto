@@ -54,6 +54,7 @@ export default function App() {
 
   const [toast, setToast] = useState<string | null>(null);
   const [watchingGps, setWatchingGps] = useState(false);
+  const [manualOverride, setManualOverride] = useState(false);
   const [autoDriving, setAutoDriving] = useState(false);
   const [countdownSec, setCountdownSec] = useState<number>(30);
 
@@ -65,6 +66,7 @@ export default function App() {
   const watchIdRef = useRef<number | null>(null);
   const socketRef = useRef<Socket | null>(null);
   const driverRef = useRef<DriverProfile | null>(null);
+  const lastLiveSentRef = useRef<{ lat: number; lng: number; ts: number } | null>(null);
 
   useEffect(() => {
     driverRef.current = driver;
@@ -203,14 +205,19 @@ export default function App() {
   }, [incomingOrder?.id]);
 
   const updateGpsOnServer = useCallback(
-    async (lat: number, lng: number, speedKmh = 28) => {
+    async (
+      lat: number,
+      lng: number,
+      speedKmh = 28,
+      source: 'live' | 'manual' = 'manual'
+    ) => {
       if (!token) return;
       try {
         const res = await apiRequest<{ driver: DriverProfile }>(
           '/api/drivers/me/location',
           {
             method: 'PUT',
-            body: JSON.stringify({ lat, lng, speedKmh }),
+            body: JSON.stringify({ lat, lng, speedKmh, source }),
           },
           token
         );
@@ -221,6 +228,60 @@ export default function App() {
     },
     [token, showToast]
   );
+
+  // Automatic real-time direct GPS watch while driver is online (unless manually overridden)
+  useEffect(() => {
+    if (!token || !driver?.userId || !driver.isOnline || manualOverride) {
+      if (watchIdRef.current != null && navigator.geolocation) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+        watchIdRef.current = null;
+      }
+      setWatchingGps(false);
+      return;
+    }
+
+    if (!navigator.geolocation) {
+      setWatchingGps(false);
+      return;
+    }
+
+    setWatchingGps(true);
+    const id = navigator.geolocation.watchPosition(
+      (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(6));
+        const lng = Number(pos.coords.longitude.toFixed(6));
+        const now = Date.now();
+        const prev = lastLiveSentRef.current;
+
+        const movedKm = prev
+          ? haversineDistanceKm({ lat: prev.lat, lng: prev.lng }, { lat, lng })
+          : 999;
+        const elapsedMs = prev ? now - prev.ts : 999999;
+
+        if (movedKm >= 0.01 || elapsedMs >= 5000) {
+          lastLiveSentRef.current = { lat, lng, ts: now };
+          updateGpsOnServer(
+            lat,
+            lng,
+            Math.max(0, Math.round((pos.coords.speed ?? 0) * 3.6)),
+            'live'
+          );
+        }
+      },
+      () => {
+        setWatchingGps(false);
+      },
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 }
+    );
+
+    watchIdRef.current = id;
+    return () => {
+      navigator.geolocation.clearWatch(id);
+      if (watchIdRef.current === id) {
+        watchIdRef.current = null;
+      }
+    };
+  }, [token, driver?.userId, driver?.isOnline, manualOverride, updateGpsOnServer]);
 
   // Smooth Auto-Drive Simulator loop when enabled during active delivery
   useEffect(() => {
@@ -262,7 +323,7 @@ export default function App() {
       const nextLng = Number(
         (currentDriver.lng + (targetLng - currentDriver.lng) * 0.28).toFixed(6)
       );
-      updateGpsOnServer(nextLat, nextLng, 36);
+      updateGpsOnServer(nextLat, nextLng, 36, 'manual');
     }, 1500);
 
     return () => clearInterval(interval);
@@ -341,29 +402,31 @@ export default function App() {
       showToast(lang === 'ar' ? 'المتصفح لا يدعم GPS' : 'Geolocation unsupported');
       return;
     }
-    if (watchingGps && watchIdRef.current != null) {
-      navigator.geolocation.clearWatch(watchIdRef.current);
-      watchIdRef.current = null;
-      setWatchingGps(false);
+    if (watchingGps && !manualOverride) {
+      setManualOverride(true);
+      showToast(lang === 'ar' ? 'تم إيقاف البث التلقائي مؤقتاً' : 'Live GPS paused');
       return;
     }
-    const id = navigator.geolocation.watchPosition(
+    setAutoDriving(false);
+    setManualOverride(false);
+    lastLiveSentRef.current = null;
+    navigator.geolocation.getCurrentPosition(
       (pos) => {
-        updateGpsOnServer(
-          Number(pos.coords.latitude.toFixed(6)),
-          Number(pos.coords.longitude.toFixed(6)),
-          Math.round((pos.coords.speed ?? 6) * 3.6)
+        const lat = Number(pos.coords.latitude.toFixed(6));
+        const lng = Number(pos.coords.longitude.toFixed(6));
+        lastLiveSentRef.current = { lat, lng, ts: Date.now() };
+        updateGpsOnServer(lat, lng, 0, 'live');
+        showToast(
+          lang === 'ar'
+            ? '🟢 تم تفعيل بث الـ GPS المباشر تلقائياً'
+            : '🟢 Live direct GPS streaming active'
         );
       },
       () => {
         showToast(lang === 'ar' ? 'تعذر قراءة GPS الحقيقي' : 'GPS read failed');
-        setWatchingGps(false);
       },
-      { enableHighAccuracy: true, maximumAge: 5000 }
+      { enableHighAccuracy: true, timeout: 8000 }
     );
-    watchIdRef.current = id;
-    setWatchingGps(true);
-    showToast(lang === 'ar' ? 'تم تفعيل تتبع GPS الحي' : 'Live GPS watch enabled');
   };
 
   const handleRespond = async (orderId: string, accept: boolean) => {
@@ -629,12 +692,27 @@ export default function App() {
               </div>
               <div>
                 <h1 className="font-extrabold text-base">{driver.name}</h1>
-                <div className="text-xs text-slate-400 flex items-center gap-2">
+                <div className="text-xs text-slate-400 flex flex-wrap items-center gap-2">
                   <span>{driver.plateNumber}</span>
                   <span>•</span>
                   <span className="text-amber-400 flex items-center gap-0.5">
                     <Star className="w-3 h-3 fill-amber-400" />
                     {driver.rating}
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                      watchingGps
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : 'bg-amber-500/20 text-amber-300'
+                    }`}
+                  >
+                    {watchingGps
+                      ? lang === 'ar'
+                        ? '🟢 GPS مباشر نشط'
+                        : '🟢 Live GPS'
+                      : lang === 'ar'
+                      ? '🟡 موقع يدوي'
+                      : '🟡 Manual Pin'}
                   </span>
                 </div>
               </div>
@@ -897,7 +975,11 @@ export default function App() {
                 {/* Auto-Drive + Status Action Buttons */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <button
-                    onClick={() => setAutoDriving(!autoDriving)}
+                    onClick={() => {
+                      const next = !autoDriving;
+                      if (next) setManualOverride(true);
+                      setAutoDriving(next);
+                    }}
                     className={`py-3 rounded-2xl text-xs font-extrabold flex items-center justify-center gap-2 transition shadow ${
                       autoDriving
                         ? 'bg-orange-500 text-white'
@@ -982,19 +1064,19 @@ export default function App() {
                 <button
                   onClick={toggleRealGpsWatch}
                   className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 ${
-                    watchingGps
+                    watchingGps && !manualOverride
                       ? 'bg-emerald-600 text-white'
                       : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
                   }`}
                 >
                   <Compass className="w-3.5 h-3.5" />
-                  {watchingGps
+                  {watchingGps && !manualOverride
                     ? lang === 'ar'
-                      ? 'GPS الحقيقي يعمل'
-                      : 'Real GPS Active'
+                      ? 'GPS المباشر يعمل'
+                      : 'Live GPS Active'
                     : lang === 'ar'
-                    ? 'تشغيل GPS الحقيقي'
-                    : 'Use Real GPS'}
+                    ? 'تشغيل GPS المباشر'
+                    : 'Resume Live GPS'}
                 </button>
               </div>
 
@@ -1002,9 +1084,15 @@ export default function App() {
                 center={{ lat: driver.lat, lng: driver.lng }}
                 markers={mapMarkers}
                 polyline={routePoints}
-                onSelectPoint={(lat, lng) =>
-                  updateGpsOnServer(Number(lat.toFixed(6)), Number(lng.toFixed(6)), 25)
-                }
+                onSelectPoint={(lat, lng) => {
+                  setManualOverride(true);
+                  updateGpsOnServer(
+                    Number(lat.toFixed(6)),
+                    Number(lng.toFixed(6)),
+                    25,
+                    'manual'
+                  );
+                }}
                 heightClass="h-80"
               />
 

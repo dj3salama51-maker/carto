@@ -41,6 +41,7 @@ import {
   type AIChatResponse,
   type AIRecommendation,
   type DriverMatchCandidate,
+  type GeocodeResult,
   type LanguageCode,
   type Order,
   type OrderMessage,
@@ -120,6 +121,54 @@ function SmartImage({
   );
 }
 
+const LAST_GPS_STORAGE_KEY = 'carto_customer_last_gps';
+
+function loadInitialSavedGps(): {
+  location: ActiveDeliveryLocation;
+  hasSaved: boolean;
+} {
+  try {
+    const raw = localStorage.getItem(LAST_GPS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<ActiveDeliveryLocation>;
+      if (
+        typeof parsed.lat === 'number' &&
+        typeof parsed.lng === 'number' &&
+        typeof parsed.address === 'string'
+      ) {
+        return {
+          location: {
+            lat: parsed.lat,
+            lng: parsed.lng,
+            address: parsed.address,
+            label: parsed.label ?? 'المنزل',
+            building: parsed.building ?? '',
+            floor: parsed.floor ?? '',
+            apartment: parsed.apartment ?? '',
+            landmark: parsed.landmark ?? '',
+          },
+          hasSaved: true,
+        };
+      }
+    }
+  } catch {
+    // Ignore invalid storage
+  }
+  return {
+    location: {
+      lat: DEFAULT_CAIRO_CENTER.lat,
+      lng: DEFAULT_CAIRO_CENTER.lng,
+      address: 'وسط البلد - شارع طلعت حرب، القاهرة',
+      label: 'المنزل',
+      building: '14',
+      floor: '4',
+      apartment: '12',
+      landmark: 'بجوار ميدان طلعت حرب',
+    },
+    hasSaved: false,
+  };
+}
+
 export default function App() {
   const [lang, setLang] = useState<LanguageCode>('ar');
   const t = getText(lang);
@@ -142,18 +191,15 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
 
   // Structured Delivery Location & Address Picker
-  const [gps, setGps] = useState<ActiveDeliveryLocation>({
-    lat: DEFAULT_CAIRO_CENTER.lat,
-    lng: DEFAULT_CAIRO_CENTER.lng,
-    address: 'وسط البلد - شارع طلعت حرب، القاهرة',
-    label: 'المنزل',
-    building: '14',
-    floor: '4',
-    apartment: '12',
-    landmark: 'بجوار ميدان طلعت حرب',
-  });
+  const initialGps = useMemo(() => loadInitialSavedGps(), []);
+  const [gps, setGps] = useState<ActiveDeliveryLocation>(initialGps.location);
+  const [gpsMode, setGpsMode] = useState<'live' | 'saved' | 'manual'>(
+    initialGps.hasSaved ? 'saved' : 'saved'
+  );
   const [gpsModalOpen, setGpsModalOpen] = useState(false);
   const [savedAddresses, setSavedAddresses] = useState<SavedAddress[]>([]);
+  const manualOverrideRef = useRef(false);
+  const autoGpsTriedRef = useRef(false);
 
   // Catalog, Promos, Favorites & AI Recommendations
   const [stores, setStores] = useState<Store[]>([]);
@@ -260,6 +306,38 @@ export default function App() {
     }
   }, [token, gps.lat, gps.lng, selectedCategory, searchQuery]);
 
+  const persistCustomerLocation = useCallback(
+    async (
+      loc: ActiveDeliveryLocation,
+      mode: 'live' | 'saved' | 'manual'
+    ) => {
+      setGps(loc);
+      setGpsMode(mode);
+      try {
+        localStorage.setItem(LAST_GPS_STORAGE_KEY, JSON.stringify(loc));
+      } catch {
+        // ignore storage quota errors
+      }
+      if (token) {
+        apiRequest(
+          '/api/auth/me/location',
+          {
+            method: 'PUT',
+            body: JSON.stringify({
+              lat: loc.lat,
+              lng: loc.lng,
+              address: loc.address,
+            }),
+          },
+          token
+        ).catch(() => {
+          // non-blocking background persistence
+        });
+      }
+    },
+    [token]
+  );
+
   const loadUserWorkspace = useCallback(async () => {
     if (!token) return;
     try {
@@ -271,6 +349,26 @@ export default function App() {
         apiRequest<{ favorites: UserFavorite[] }>('/api/favorites', {}, token),
       ]);
       setUser(meRes.user);
+      if (
+        !manualOverrideRef.current &&
+        meRes.user.lastLat != null &&
+        meRes.user.lastLng != null
+      ) {
+        setGps((prev) => {
+          const next: ActiveDeliveryLocation = {
+            ...prev,
+            lat: meRes.user.lastLat!,
+            lng: meRes.user.lastLng!,
+            address: meRes.user.lastAddress || prev.address,
+          };
+          try {
+            localStorage.setItem(LAST_GPS_STORAGE_KEY, JSON.stringify(next));
+          } catch {
+            // ignore
+          }
+          return next;
+        });
+      }
       setPrefs(prefsRes.preferences);
       setSavedAddresses(addrRes.addresses);
       setOrders(ordersRes.orders);
@@ -288,6 +386,48 @@ export default function App() {
   useEffect(() => {
     if (token) loadUserWorkspace();
   }, [token, loadUserWorkspace]);
+
+  // Auto-detect customer's live GPS on app open and persist last location
+  useEffect(() => {
+    if (!token || !user || autoGpsTriedRef.current || manualOverrideRef.current) {
+      return;
+    }
+    autoGpsTriedRef.current = true;
+    if (!navigator.geolocation) return;
+
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        if (manualOverrideRef.current) return;
+        const lat = Number(pos.coords.latitude.toFixed(6));
+        const lng = Number(pos.coords.longitude.toFixed(6));
+        let address = `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+        try {
+          const rev = await apiRequest<{ result: GeocodeResult }>(
+            `/api/geo/reverse?lat=${lat}&lng=${lng}&lang=${lang}`,
+            {},
+            token
+          );
+          address = rev.result.shortName || rev.result.displayName || address;
+        } catch {
+          // keep coordinate fallback
+        }
+        if (manualOverrideRef.current) return;
+        persistCustomerLocation(
+          {
+            lat,
+            lng,
+            address,
+            label: lang === 'ar' ? 'موقعي الحالي' : 'Current GPS',
+          },
+          'live'
+        );
+      },
+      () => {
+        // Keep last saved location gracefully if GPS permission denied
+      },
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 30000 }
+    );
+  }, [token, user, lang, persistCustomerLocation]);
 
   useEffect(() => {
     if (token) loadCatalogAndRecs();
@@ -1024,10 +1164,31 @@ export default function App() {
               onClick={() => setGpsModalOpen(true)}
               className="text-start min-w-0 hover:bg-slate-100 rounded-2xl px-2.5 py-1.5 transition group"
             >
-              <div className="text-[11px] text-teal-700 font-bold flex items-center gap-1">
+              <div className="text-[11px] text-teal-700 font-bold flex items-center gap-1.5">
                 <MapPin className="w-3.5 h-3.5" />
                 <span>
                   {t.currentLocation} ({gps.label || (lang === 'ar' ? 'موقعي' : 'Pin')})
+                </span>
+                <span
+                  className={`px-1.5 py-0.5 rounded-md text-[9px] font-extrabold ${
+                    gpsMode === 'live'
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : gpsMode === 'manual'
+                      ? 'bg-indigo-100 text-indigo-800'
+                      : 'bg-amber-100 text-amber-800'
+                  }`}
+                >
+                  {gpsMode === 'live'
+                    ? lang === 'ar'
+                      ? 'GPS تلقائي'
+                      : 'Auto GPS'
+                    : gpsMode === 'manual'
+                    ? lang === 'ar'
+                      ? 'محدد'
+                      : 'Pinned'
+                    : lang === 'ar'
+                    ? 'آخر موقع'
+                    : 'Saved'}
                 </span>
                 <ChevronDown className="w-3.5 h-3.5 group-hover:translate-y-0.5 transition" />
               </div>
@@ -2411,11 +2572,12 @@ export default function App() {
           savedAddresses={savedAddresses}
           onClose={() => setGpsModalOpen(false)}
           onConfirm={(next) => {
-            setGps(next);
+            manualOverrideRef.current = true;
+            persistCustomerLocation(next, 'manual');
             showToast(
               lang === 'ar'
-                ? 'تم تحديث عنوان التوصيل وموقع الـ GPS'
-                : 'Delivery address & GPS updated'
+                ? 'تم حفظ وتحديث موقع التوصيل والـ GPS'
+                : 'Delivery address & GPS saved'
             );
           }}
           onAddressSaved={(saved) => {
