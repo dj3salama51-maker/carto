@@ -36,6 +36,7 @@ import {
 } from '@carto/shared';
 import { apiRequest } from './api';
 import { CartoMap, type MapMarker } from './components/CartoMap';
+import { InstallAppButton } from './components/InstallAppButton';
 
 const SOCKET_URL = import.meta.env.VITE_API_URL ?? '';
 
@@ -602,6 +603,10 @@ export default function App() {
               ))}
             </div>
           </div>
+
+          <div className="pt-2 border-t border-slate-800">
+            <InstallAppButton lang={lang} variant="auth" />
+          </div>
         </div>
       </div>
     );
@@ -719,6 +724,7 @@ export default function App() {
             </div>
 
             <div className="flex items-center gap-2">
+              <InstallAppButton lang={lang} variant="header" />
               <button
                 onClick={toggleDutyOnline}
                 className={`px-3.5 py-2 rounded-xl text-xs font-extrabold flex items-center gap-1.5 transition shadow ${

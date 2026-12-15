@@ -56,6 +56,7 @@ import {
   type UserProfile,
 } from '@carto/shared';
 import { apiRequest } from './api';
+import { InstallAppButton } from './components/InstallAppButton';
 import {
   AddressPickerModal,
   type ActiveDeliveryLocation,
@@ -1070,6 +1071,10 @@ export default function App() {
           >
             {authMode === 'login' ? t.switchRegister : t.switchLogin}
           </button>
+
+          <div className="pt-2 border-t border-slate-100">
+            <InstallAppButton lang={lang} variant="auth" />
+          </div>
         </div>
       </div>
     );
@@ -1223,6 +1228,7 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <InstallAppButton lang={lang} variant="header" />
             <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 text-[11px] font-extrabold border border-emerald-200">
               <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
               {onlineDriversCount}{' '}

@@ -1,13 +1,28 @@
 {
-  "name": "Carto Customer",
+  "id": "/?app=customer",
+  "name": "Carto | كارتو للعملاء",
   "short_name": "Carto",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
+  "orientation": "portrait-primary",
   "background_color": "#f8fafc",
   "theme_color": "#0F766E",
   "icons": [
     {
-      "src": "/icon.svg",
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icon.svg",
       "sizes": "any",
       "type": "image/svg+xml"
     }

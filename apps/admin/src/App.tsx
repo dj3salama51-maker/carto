@@ -50,6 +50,7 @@ import {
 } from '@carto/shared';
 import { apiRequest } from './api';
 import { CartoMap, type MapMarker } from './components/CartoMap';
+import { InstallAppButton } from './components/InstallAppButton';
 
 type AdminTab =
   | 'overview'
@@ -958,6 +959,10 @@ export default function App() {
               {lang === 'ar' ? 'دخول غرفة العمليات' : 'Enter Control Room'}
             </button>
           </form>
+
+          <div className="pt-2 border-t border-slate-800">
+            <InstallAppButton lang={lang} variant="auth" />
+          </div>
         </div>
       </div>
     );
@@ -992,6 +997,7 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2">
+            <InstallAppButton lang={lang} variant="header" />
             <button
               onClick={loadAll}
               className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold flex items-center gap-1.5"
