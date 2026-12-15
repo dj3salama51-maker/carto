@@ -5,6 +5,7 @@ import {
   Bot,
   CheckCircle2,
   Cpu,
+  Edit3,
   Eye,
   Languages,
   Layers,
@@ -15,10 +16,13 @@ import {
   Plus,
   Radio,
   RefreshCw,
+  Search,
   ShieldCheck,
+  ShoppingBag,
   Sparkles,
   Store as StoreIcon,
   Tag,
+  Trash2,
   Truck,
   X,
 } from 'lucide-react';
@@ -32,16 +36,26 @@ import {
   type LanguageCode,
   type Order,
   type OrderMessage,
+  type Product,
   type PromoCode,
   type Store,
   type StoreCategory,
   type SystemMetrics,
   type UserProfile,
+  type VehicleType,
 } from '@carto/shared';
 import { apiRequest } from './api';
 import { CartoMap, type MapMarker } from './components/CartoMap';
 
-type AdminTab = 'overview' | 'orders' | 'fleet' | 'promos' | 'architecture';
+type AdminTab =
+  | 'overview'
+  | 'orders'
+  | 'stores'
+  | 'products'
+  | 'drivers'
+  | 'promos'
+  | 'architecture';
+
 const SOCKET_URL = import.meta.env.VITE_API_URL ?? '';
 
 interface LiveEventLog {
@@ -66,23 +80,77 @@ export default function App() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [drivers, setDrivers] = useState<DriverProfile[]>([]);
   const [stores, setStores] = useState<Store[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
   const [promos, setPromos] = useState<PromoCode[]>([]);
   const [eventLogs, setEventLogs] = useState<LiveEventLog[]>([]);
   const [toast, setToast] = useState<string | null>(null);
+
+  // Filters
+  const [storeSearch, setStoreSearch] = useState('');
+  const [productSearch, setProductSearch] = useState('');
+  const [productStoreFilter, setProductStoreFilter] = useState('all');
+  const [driverSearch, setDriverSearch] = useState('');
 
   // Order Inspector Modal
   const [inspectedOrder, setInspectedOrder] = useState<Order | null>(null);
   const [orderCandidates, setOrderCandidates] = useState<DriverMatchCandidate[]>([]);
   const [orderMessages, setOrderMessages] = useState<OrderMessage[]>([]);
 
-  const [newStore, setNewStore] = useState({
+  // Store Create / Edit Modal
+  const [storeModalOpen, setStoreModalOpen] = useState(false);
+  const [editingStoreId, setEditingStoreId] = useState<string | null>(null);
+  const [storeForm, setStoreForm] = useState({
     nameAr: '',
     nameEn: '',
+    descriptionAr: '',
+    descriptionEn: '',
     category: 'restaurant' as StoreCategory,
     addressAr: 'وسط البلد، القاهرة',
     addressEn: 'Downtown, Cairo',
     lat: DEFAULT_CAIRO_CENTER.lat + 0.004,
     lng: DEFAULT_CAIRO_CENTER.lng - 0.004,
+    prepMinutes: 15,
+    deliveryFeeBase: 15,
+    imageEmoji: '🏪',
+    coverUrl: '',
+    badgeAr: '',
+    badgeEn: '',
+    tagsText: 'daily, fast',
+    isOpen: true,
+  });
+
+  // Product Create / Edit Modal
+  const [productModalOpen, setProductModalOpen] = useState(false);
+  const [editingProductId, setEditingProductId] = useState<string | null>(null);
+  const [productForm, setProductForm] = useState({
+    storeId: '',
+    nameAr: '',
+    nameEn: '',
+    descriptionAr: '',
+    descriptionEn: '',
+    price: 100,
+    weightKg: 0.5,
+    imageEmoji: '📦',
+    imageUrl: '',
+    tagsText: 'daily',
+    popular: false,
+    isAvailable: true,
+  });
+
+  // Driver Create / Edit Modal
+  const [driverModalOpen, setDriverModalOpen] = useState(false);
+  const [editingDriverId, setEditingDriverId] = useState<string | null>(null);
+  const [driverForm, setDriverForm] = useState({
+    name: '',
+    email: '',
+    password: '',
+    phone: '+201000000000',
+    vehicleType: 'motorcycle' as VehicleType,
+    plateNumber: '',
+    lat: DEFAULT_CAIRO_CENTER.lat,
+    lng: DEFAULT_CAIRO_CENTER.lng,
+    isOnline: true,
+    isAvailable: true,
   });
 
   const [newPromo, setNewPromo] = useState({
@@ -104,7 +172,7 @@ export default function App() {
     setToast(msg);
     setTimeout(() => {
       setToast((curr) => (curr === msg ? null : curr));
-    }, 3000);
+    }, 3200);
   }, []);
 
   const pushEvent = useCallback((text: string) => {
@@ -121,20 +189,29 @@ export default function App() {
   const loadAll = useCallback(async () => {
     if (!token) return;
     try {
-      const [meRes, metricsRes, ordersRes, driversRes, storesRes, promosRes] =
-        await Promise.all([
-          apiRequest<{ user: UserProfile }>('/api/auth/me', {}, token),
-          apiRequest<{ metrics: SystemMetrics }>('/api/admin/metrics', {}, token),
-          apiRequest<{ orders: Order[] }>('/api/orders', {}, token),
-          apiRequest<{ drivers: DriverProfile[] }>('/api/geo/drivers', {}, token),
-          apiRequest<{ stores: Store[] }>('/api/stores', {}, token),
-          apiRequest<{ promos: PromoCode[] }>('/api/promos?all=true', {}, token),
-        ]);
+      const [
+        meRes,
+        metricsRes,
+        ordersRes,
+        driversRes,
+        storesRes,
+        productsRes,
+        promosRes,
+      ] = await Promise.all([
+        apiRequest<{ user: UserProfile }>('/api/auth/me', {}, token),
+        apiRequest<{ metrics: SystemMetrics }>('/api/admin/metrics', {}, token),
+        apiRequest<{ orders: Order[] }>('/api/orders', {}, token),
+        apiRequest<{ drivers: DriverProfile[] }>('/api/geo/drivers', {}, token),
+        apiRequest<{ stores: Store[] }>('/api/stores', {}, token),
+        apiRequest<{ products: Product[] }>('/api/admin/products', {}, token),
+        apiRequest<{ promos: PromoCode[] }>('/api/promos?all=true', {}, token),
+      ]);
       setAdminUser(meRes.user);
       setMetrics(metricsRes.metrics);
       setOrders(ordersRes.orders);
       setDrivers(driversRes.drivers);
       setStores(storesRes.stores);
+      setProducts(productsRes.products);
       setPromos(promosRes.promos);
     } catch {
       localStorage.removeItem('carto_admin_token');
@@ -192,9 +269,12 @@ export default function App() {
     );
 
     socket.on('driver:status', (updated: DriverProfile) => {
-      setDrivers((prev) =>
-        prev.map((d) => (d.userId === updated.userId ? updated : d))
-      );
+      setDrivers((prev) => {
+        const exists = prev.some((d) => d.userId === updated.userId);
+        return exists
+          ? prev.map((d) => (d.userId === updated.userId ? updated : d))
+          : [updated, ...prev];
+      });
       pushEvent(
         `🛵 ${updated.name} is ${updated.isOnline ? 'Online' : 'Offline'}`
       );
@@ -280,19 +360,353 @@ export default function App() {
     }
   };
 
-  const handleCreateStore = async (e: React.FormEvent) => {
+  // ---------- STORES CRUD HANDLERS ----------
+  const openCreateStoreModal = () => {
+    setEditingStoreId(null);
+    setStoreForm({
+      nameAr: '',
+      nameEn: '',
+      descriptionAr: 'متجر شريك جديد على منصة Carto',
+      descriptionEn: 'New partner store on Carto',
+      category: 'restaurant',
+      addressAr: 'وسط البلد، القاهرة',
+      addressEn: 'Downtown, Cairo',
+      lat: DEFAULT_CAIRO_CENTER.lat + 0.004,
+      lng: DEFAULT_CAIRO_CENTER.lng - 0.004,
+      prepMinutes: 15,
+      deliveryFeeBase: 15,
+      imageEmoji: '🏪',
+      coverUrl: '',
+      badgeAr: '',
+      badgeEn: '',
+      tagsText: 'daily, fast',
+      isOpen: true,
+    });
+    setStoreModalOpen(true);
+  };
+
+  const openEditStoreModal = (s: Store) => {
+    setEditingStoreId(s.id);
+    setStoreForm({
+      nameAr: s.nameAr,
+      nameEn: s.nameEn,
+      descriptionAr: s.descriptionAr,
+      descriptionEn: s.descriptionEn,
+      category: s.category,
+      addressAr: s.addressAr,
+      addressEn: s.addressEn,
+      lat: s.lat,
+      lng: s.lng,
+      prepMinutes: s.prepMinutes,
+      deliveryFeeBase: s.deliveryFeeBase,
+      imageEmoji: s.imageEmoji,
+      coverUrl: s.coverUrl ?? '',
+      badgeAr: s.badgeAr ?? '',
+      badgeEn: s.badgeEn ?? '',
+      tagsText: s.tags.join(', '),
+      isOpen: s.isOpen,
+    });
+    setStoreModalOpen(true);
+  };
+
+  const handleSaveStore = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!token) return;
+    const payload = {
+      nameAr: storeForm.nameAr.trim(),
+      nameEn: storeForm.nameEn.trim(),
+      descriptionAr: storeForm.descriptionAr.trim() || 'متجر شريك على Carto',
+      descriptionEn: storeForm.descriptionEn.trim() || 'Carto partner store',
+      category: storeForm.category,
+      addressAr: storeForm.addressAr.trim(),
+      addressEn: storeForm.addressEn.trim(),
+      lat: Number(storeForm.lat),
+      lng: Number(storeForm.lng),
+      prepMinutes: Number(storeForm.prepMinutes),
+      deliveryFeeBase: Number(storeForm.deliveryFeeBase),
+      imageEmoji: storeForm.imageEmoji.trim() || '🏪',
+      coverUrl: storeForm.coverUrl.trim(),
+      badgeAr: storeForm.badgeAr.trim(),
+      badgeEn: storeForm.badgeEn.trim(),
+      tags: storeForm.tagsText
+        .split(',')
+        .map((t) => t.trim())
+        .filter(Boolean),
+      isOpen: storeForm.isOpen,
+    };
+
     try {
-      const res = await apiRequest<{ store: Store }>(
-        '/api/admin/stores',
-        { method: 'POST', body: JSON.stringify(newStore) },
+      if (editingStoreId) {
+        const res = await apiRequest<{ store: Store }>(
+          `/api/admin/stores/${editingStoreId}`,
+          { method: 'PUT', body: JSON.stringify(payload) },
+          token
+        );
+        setStores((prev) =>
+          prev.map((s) => (s.id === editingStoreId ? res.store : s))
+        );
+        showToast(lang === 'ar' ? 'تم تحديث بيانات المتجر!' : 'Store updated!');
+      } else {
+        const res = await apiRequest<{ store: Store }>(
+          '/api/admin/stores',
+          { method: 'POST', body: JSON.stringify(payload) },
+          token
+        );
+        setStores((prev) => [res.store, ...prev]);
+        showToast(lang === 'ar' ? 'تمت إضافة المتجر بنجاح!' : 'Store created!');
+      }
+      setStoreModalOpen(false);
+      loadAll();
+    } catch (err) {
+      showToast((err as Error).message);
+    }
+  };
+
+  const handleDeleteStore = async (store: Store) => {
+    if (!token) return;
+    const confirmMsg =
+      lang === 'ar'
+        ? `هل أنت متأكد من حذف المتجر "${store.nameAr}" وجميع أصنافه؟`
+        : `Delete store "${store.nameEn}" and all its items?`;
+    if (!window.confirm(confirmMsg)) return;
+
+    try {
+      await apiRequest(
+        `/api/admin/stores/${store.id}`,
+        { method: 'DELETE' },
         token
       );
-      setStores((prev) => [res.store, ...prev]);
-      setNewStore({ ...newStore, nameAr: '', nameEn: '' });
+      setStores((prev) => prev.filter((s) => s.id !== store.id));
+      setProducts((prev) => prev.filter((p) => p.storeId !== store.id));
       loadAll();
-      showToast(lang === 'ar' ? 'تمت إضافة المتجر بنجاح!' : 'Store added!');
+      showToast(lang === 'ar' ? 'تم حذف المتجر وأصنافه' : 'Store deleted');
+    } catch (err) {
+      showToast((err as Error).message);
+    }
+  };
+
+  // ---------- PRODUCTS CRUD HANDLERS ----------
+  const openCreateProductModal = () => {
+    setEditingProductId(null);
+    setProductForm({
+      storeId:
+        productStoreFilter !== 'all'
+          ? productStoreFilter
+          : stores[0]?.id ?? '',
+      nameAr: '',
+      nameEn: '',
+      descriptionAr: 'منتج طازج عالي الجودة',
+      descriptionEn: 'Fresh high-quality item',
+      price: 95,
+      weightKg: 0.5,
+      imageEmoji: '🍽️',
+      imageUrl: '',
+      tagsText: 'daily, fast',
+      popular: false,
+      isAvailable: true,
+    });
+    setProductModalOpen(true);
+  };
+
+  const openEditProductModal = (p: Product) => {
+    setEditingProductId(p.id);
+    setProductForm({
+      storeId: p.storeId,
+      nameAr: p.nameAr,
+      nameEn: p.nameEn,
+      descriptionAr: p.descriptionAr,
+      descriptionEn: p.descriptionEn,
+      price: p.price,
+      weightKg: p.weightKg,
+      imageEmoji: p.imageEmoji,
+      imageUrl: p.imageUrl ?? '',
+      tagsText: p.tags.join(', '),
+      popular: Boolean(p.popular),
+      isAvailable: p.isAvailable,
+    });
+    setProductModalOpen(true);
+  };
+
+  const handleSaveProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token) return;
+    const payload = {
+      storeId: productForm.storeId,
+      nameAr: productForm.nameAr.trim(),
+      nameEn: productForm.nameEn.trim(),
+      descriptionAr: productForm.descriptionAr.trim() || 'صنف متاح للطلب',
+      descriptionEn: productForm.descriptionEn.trim() || 'Available item',
+      price: Number(productForm.price),
+      weightKg: Number(productForm.weightKg),
+      imageEmoji: productForm.imageEmoji.trim() || '📦',
+      imageUrl: productForm.imageUrl.trim(),
+      tags: productForm.tagsText
+        .split(',')
+        .map((t) => t.trim())
+        .filter(Boolean),
+      popular: productForm.popular,
+      isAvailable: productForm.isAvailable,
+    };
+
+    try {
+      if (editingProductId) {
+        const res = await apiRequest<{ product: Product }>(
+          `/api/admin/products/${editingProductId}`,
+          { method: 'PUT', body: JSON.stringify(payload) },
+          token
+        );
+        setProducts((prev) =>
+          prev.map((p) => (p.id === editingProductId ? res.product : p))
+        );
+        showToast(lang === 'ar' ? 'تم تعديل الصنف!' : 'Product updated!');
+      } else {
+        const res = await apiRequest<{ product: Product }>(
+          '/api/admin/products',
+          { method: 'POST', body: JSON.stringify(payload) },
+          token
+        );
+        setProducts((prev) => [res.product, ...prev]);
+        showToast(lang === 'ar' ? 'تمت إضافة الصنف!' : 'Product added!');
+      }
+      setProductModalOpen(false);
+      loadAll();
+    } catch (err) {
+      showToast((err as Error).message);
+    }
+  };
+
+  const handleDeleteProduct = async (product: Product) => {
+    if (!token) return;
+    const confirmMsg =
+      lang === 'ar'
+        ? `هل تريد حذف الصنف "${product.nameAr}"؟`
+        : `Delete product "${product.nameEn}"?`;
+    if (!window.confirm(confirmMsg)) return;
+
+    try {
+      await apiRequest(
+        `/api/admin/products/${product.id}`,
+        { method: 'DELETE' },
+        token
+      );
+      setProducts((prev) => prev.filter((p) => p.id !== product.id));
+      loadAll();
+      showToast(lang === 'ar' ? 'تم حذف الصنف' : 'Product deleted');
+    } catch (err) {
+      showToast((err as Error).message);
+    }
+  };
+
+  // ---------- DRIVERS CRUD HANDLERS ----------
+  const openCreateDriverModal = () => {
+    setEditingDriverId(null);
+    setDriverForm({
+      name: '',
+      email: '',
+      password: '',
+      phone: '+201000000000',
+      vehicleType: 'motorcycle',
+      plateNumber: 'ك ر ت 1001',
+      lat: DEFAULT_CAIRO_CENTER.lat,
+      lng: DEFAULT_CAIRO_CENTER.lng,
+      isOnline: true,
+      isAvailable: true,
+    });
+    setDriverModalOpen(true);
+  };
+
+  const openEditDriverModal = (d: DriverProfile) => {
+    setEditingDriverId(d.userId);
+    setDriverForm({
+      name: d.name,
+      email: d.email,
+      password: '',
+      phone: d.phone,
+      vehicleType: d.vehicleType,
+      plateNumber: d.plateNumber,
+      lat: d.lat,
+      lng: d.lng,
+      isOnline: d.isOnline,
+      isAvailable: d.isAvailable,
+    });
+    setDriverModalOpen(true);
+  };
+
+  const handleSaveDriver = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token) return;
+
+    try {
+      if (editingDriverId) {
+        const payload: Record<string, unknown> = {
+          name: driverForm.name.trim(),
+          email: driverForm.email.trim(),
+          phone: driverForm.phone.trim(),
+          vehicleType: driverForm.vehicleType,
+          plateNumber: driverForm.plateNumber.trim(),
+          lat: Number(driverForm.lat),
+          lng: Number(driverForm.lng),
+          isOnline: driverForm.isOnline,
+          isAvailable: driverForm.isAvailable,
+        };
+        if (driverForm.password.trim()) {
+          payload.password = driverForm.password.trim();
+        }
+        const res = await apiRequest<{ driver: DriverProfile }>(
+          `/api/admin/drivers/${editingDriverId}`,
+          { method: 'PUT', body: JSON.stringify(payload) },
+          token
+        );
+        setDrivers((prev) =>
+          prev.map((d) => (d.userId === editingDriverId ? res.driver : d))
+        );
+        showToast(lang === 'ar' ? 'تم تعديل بيانات الدليفري!' : 'Driver updated!');
+      } else {
+        const res = await apiRequest<{ driver: DriverProfile }>(
+          '/api/admin/drivers',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              name: driverForm.name.trim(),
+              email: driverForm.email.trim(),
+              password: driverForm.password.trim(),
+              phone: driverForm.phone.trim(),
+              vehicleType: driverForm.vehicleType,
+              plateNumber: driverForm.plateNumber.trim(),
+              lat: Number(driverForm.lat),
+              lng: Number(driverForm.lng),
+              isOnline: driverForm.isOnline,
+            }),
+          },
+          token
+        );
+        setDrivers((prev) => [res.driver, ...prev]);
+        showToast(lang === 'ar' ? 'تمت إضافة الدليفري!' : 'Driver added!');
+      }
+      setDriverModalOpen(false);
+      loadAll();
+    } catch (err) {
+      showToast((err as Error).message);
+    }
+  };
+
+  const handleDeleteDriver = async (d: DriverProfile) => {
+    if (!token) return;
+    const confirmMsg =
+      lang === 'ar'
+        ? `هل أنت متأكد من حذف الدليفري "${d.name}"؟ سيتم إعادة أي طلب نشط لديه لقائمة الانتظار.`
+        : `Delete driver "${d.name}"? Any active order will return to pending.`;
+    if (!window.confirm(confirmMsg)) return;
+
+    try {
+      await apiRequest(
+        `/api/admin/drivers/${d.userId}`,
+        { method: 'DELETE' },
+        token
+      );
+      setDrivers((prev) => prev.filter((item) => item.userId !== d.userId));
+      loadAll();
+      showToast(lang === 'ar' ? 'تم حذف الدليفري' : 'Driver deleted');
     } catch (err) {
       showToast((err as Error).message);
     }
@@ -325,6 +739,43 @@ export default function App() {
       showToast((err as Error).message);
     }
   };
+
+  const filteredStores = useMemo(() => {
+    const q = storeSearch.trim().toLowerCase();
+    if (!q) return stores;
+    return stores.filter(
+      (s) =>
+        s.nameAr.toLowerCase().includes(q) ||
+        s.nameEn.toLowerCase().includes(q) ||
+        s.addressAr.toLowerCase().includes(q)
+    );
+  }, [stores, storeSearch]);
+
+  const filteredProducts = useMemo(() => {
+    const q = productSearch.trim().toLowerCase();
+    return products.filter((p) => {
+      if (productStoreFilter !== 'all' && p.storeId !== productStoreFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        p.nameAr.toLowerCase().includes(q) ||
+        p.nameEn.toLowerCase().includes(q) ||
+        (p.storeNameAr ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [products, productSearch, productStoreFilter]);
+
+  const filteredDrivers = useMemo(() => {
+    const q = driverSearch.trim().toLowerCase();
+    if (!q) return drivers;
+    return drivers.filter(
+      (d) =>
+        d.name.toLowerCase().includes(q) ||
+        d.email.toLowerCase().includes(q) ||
+        d.plateNumber.toLowerCase().includes(q)
+    );
+  }, [drivers, driverSearch]);
 
   const { mapMarkers, activePolylines } = useMemo(() => {
     const markers: MapMarker[] = [];
@@ -438,7 +889,7 @@ export default function App() {
   return (
     <div className="min-h-screen bg-slate-100 flex flex-col">
       {toast && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 bg-slate-900 text-white px-4 py-2.5 rounded-2xl shadow-xl text-xs font-bold flex items-center gap-2">
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[70] bg-slate-900 text-white px-4 py-2.5 rounded-2xl shadow-xl text-xs font-bold flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4 text-emerald-400" />
           <span>{toast}</span>
         </div>
@@ -492,12 +943,15 @@ export default function App() {
       </header>
 
       <div className="max-w-7xl w-full mx-auto px-4 sm:px-6 py-5 space-y-5 flex-1">
+        {/* Nav Tabs */}
         <div className="flex flex-wrap gap-2">
           {(
             [
-              { id: 'overview', labelAr: 'الخريطة الحية والمؤشرات', labelEn: 'Live Map & KPIs', icon: MapIcon },
-              { id: 'orders', labelAr: 'الطلبات وفحص التعيين', labelEn: 'Orders & Dispatch', icon: Package },
-              { id: 'fleet', labelAr: 'الأسطول والمتاجر', labelEn: 'Fleet & Stores', icon: Truck },
+              { id: 'overview', labelAr: 'الخريطة والمؤشرات', labelEn: 'Live Map & KPIs', icon: MapIcon },
+              { id: 'orders', labelAr: 'الطلبات والتعيين', labelEn: 'Orders & Dispatch', icon: Package },
+              { id: 'stores', labelAr: `المتاجر (${stores.length})`, labelEn: `Stores (${stores.length})`, icon: StoreIcon },
+              { id: 'products', labelAr: `الأصناف (${products.length})`, labelEn: `Products (${products.length})`, icon: ShoppingBag },
+              { id: 'drivers', labelAr: `الدليفري (${drivers.length})`, labelEn: `Drivers (${drivers.length})`, icon: Truck },
               { id: 'promos', labelAr: 'أكواد الخصم', labelEn: 'Promo Codes', icon: Tag },
               { id: 'architecture', labelAr: 'البروتوكول والتوسع', labelEn: 'Protocol & Scale', icon: Layers },
             ] as const
@@ -520,6 +974,7 @@ export default function App() {
           })}
         </div>
 
+        {/* OVERVIEW */}
         {tab === 'overview' && (
           <>
             {metrics && (
@@ -627,6 +1082,7 @@ export default function App() {
           </>
         )}
 
+        {/* ORDERS */}
         {tab === 'orders' && (
           <div className="bg-white rounded-3xl border border-slate-200 p-4 shadow-sm overflow-x-auto">
             <h2 className="font-extrabold text-base text-slate-900 mb-3">
@@ -711,135 +1167,342 @@ export default function App() {
           </div>
         )}
 
-        {tab === 'fleet' && (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            <div className="bg-white rounded-3xl border border-slate-200 p-4 shadow-sm space-y-3">
-              <h2 className="font-extrabold text-sm text-slate-900 flex items-center gap-2">
-                <Truck className="w-4 h-4 text-emerald-600" />
-                {lang === 'ar' ? 'أسطول التوصيل' : 'Delivery Fleet'} ({drivers.length})
-              </h2>
-              <div className="space-y-2.5">
-                {drivers.map((d) => (
-                  <div
-                    key={d.userId}
-                    className="border border-slate-200 rounded-2xl p-3 flex items-center justify-between"
-                  >
-                    <div>
-                      <div className="font-extrabold text-sm">
-                        {VEHICLE_LABELS[d.vehicleType].emoji} {d.name}
-                      </div>
-                      <div className="text-xs text-slate-500">
-                        {d.plateNumber} • {d.completedTrips} trips • {d.totalEarnings} EGP • ⭐ {d.rating}
-                      </div>
-                      <div className="text-[11px] text-slate-400">
-                        GPS: {d.lat.toFixed(4)}, {d.lng.toFixed(4)}
-                      </div>
-                    </div>
-                    <span
-                      className={`px-2.5 py-1 rounded-xl text-xs font-bold ${
-                        d.isOnline
-                          ? d.isAvailable
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : 'bg-amber-100 text-amber-800'
-                          : 'bg-slate-200 text-slate-600'
-                      }`}
-                    >
-                      {d.isOnline
-                        ? d.isAvailable
-                          ? lang === 'ar'
-                            ? 'متاح'
-                            : 'Free'
-                          : lang === 'ar'
-                          ? 'في رحلة'
-                          : 'Busy'
-                        : lang === 'ar'
-                        ? 'غير متصل'
-                        : 'Offline'}
-                    </span>
-                  </div>
-                ))}
+        {/* STORES CRUD TAB */}
+        {tab === 'stores' && (
+          <div className="space-y-4">
+            <div className="bg-white rounded-3xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
+              <div className="relative flex-1 min-w-[220px]">
+                <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3" />
+                <input
+                  type="text"
+                  value={storeSearch}
+                  onChange={(e) => setStoreSearch(e.target.value)}
+                  placeholder={
+                    lang === 'ar' ? 'ابحث في المتاجر...' : 'Search stores...'
+                  }
+                  className="w-full ps-9 pe-3 py-2.5 rounded-xl border border-slate-200 text-xs"
+                />
               </div>
+              <button
+                onClick={openCreateStoreModal}
+                className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-sm"
+              >
+                <Plus className="w-4 h-4" />
+                {lang === 'ar' ? 'إضافة متجر جديد' : 'Add Store'}
+              </button>
             </div>
 
-            <div className="bg-white rounded-3xl border border-slate-200 p-4 shadow-sm space-y-4">
-              <h2 className="font-extrabold text-sm text-slate-900 flex items-center gap-2">
-                <StoreIcon className="w-4 h-4 text-indigo-600" />
-                {lang === 'ar' ? 'إضافة متجر جديد' : 'Add New Store'}
-              </h2>
-              <form onSubmit={handleCreateStore} className="space-y-2.5 text-xs">
-                <div className="grid grid-cols-2 gap-2">
-                  <input
-                    required
-                    placeholder={lang === 'ar' ? 'الاسم بالعربية' : 'Arabic Name'}
-                    value={newStore.nameAr}
-                    onChange={(e) =>
-                      setNewStore({ ...newStore, nameAr: e.target.value })
-                    }
-                    className="px-3 py-2 rounded-xl border border-slate-200"
-                  />
-                  <input
-                    required
-                    placeholder={lang === 'ar' ? 'الاسم بالإنجليزية' : 'English Name'}
-                    value={newStore.nameEn}
-                    onChange={(e) =>
-                      setNewStore({ ...newStore, nameEn: e.target.value })
-                    }
-                    className="px-3 py-2 rounded-xl border border-slate-200"
-                  />
-                </div>
-                <select
-                  value={newStore.category}
-                  onChange={(e) =>
-                    setNewStore({
-                      ...newStore,
-                      category: e.target.value as StoreCategory,
-                    })
-                  }
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200"
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {filteredStores.map((s) => (
+                <div
+                  key={s.id}
+                  className="bg-white rounded-3xl border border-slate-200 p-4 shadow-sm flex flex-col justify-between gap-3"
                 >
-                  {(Object.keys(STORE_CATEGORY_LABELS) as StoreCategory[]).map(
-                    (cat) => (
-                      <option key={cat} value={cat}>
-                        {STORE_CATEGORY_LABELS[cat].emoji}{' '}
-                        {lang === 'ar'
-                          ? STORE_CATEGORY_LABELS[cat].ar
-                          : STORE_CATEGORY_LABELS[cat].en}
-                      </option>
-                    )
-                  )}
-                </select>
-                <div className="grid grid-cols-2 gap-2">
-                  <input
-                    type="number"
-                    step="0.0001"
-                    value={newStore.lat}
-                    onChange={(e) =>
-                      setNewStore({ ...newStore, lat: Number(e.target.value) })
-                    }
-                    className="px-3 py-2 rounded-xl border border-slate-200"
-                  />
-                  <input
-                    type="number"
-                    step="0.0001"
-                    value={newStore.lng}
-                    onChange={(e) =>
-                      setNewStore({ ...newStore, lng: Number(e.target.value) })
-                    }
-                    className="px-3 py-2 rounded-xl border border-slate-200"
-                  />
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-11 h-11 rounded-2xl bg-slate-100 flex items-center justify-center text-2xl shrink-0">
+                          {s.imageEmoji}
+                        </div>
+                        <div className="min-w-0">
+                          <h3 className="font-extrabold text-sm text-slate-900 truncate">
+                            {lang === 'ar' ? s.nameAr : s.nameEn}
+                          </h3>
+                          <p className="text-[11px] text-slate-500 truncate">
+                            {STORE_CATEGORY_LABELS[s.category].emoji}{' '}
+                            {lang === 'ar'
+                              ? STORE_CATEGORY_LABELS[s.category].ar
+                              : STORE_CATEGORY_LABELS[s.category].en}{' '}
+                            • ⭐ {s.rating}
+                          </p>
+                        </div>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold shrink-0 ${
+                          s.isOpen
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : 'bg-rose-100 text-rose-700'
+                        }`}
+                      >
+                        {s.isOpen
+                          ? lang === 'ar'
+                            ? 'مفتوح'
+                            : 'Open'
+                          : lang === 'ar'
+                          ? 'مغلق'
+                          : 'Closed'}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-600 truncate">
+                      📍 {lang === 'ar' ? s.addressAr : s.addressEn}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      ⏱️ {s.prepMinutes}m • 🛵 {s.deliveryFeeBase} EGP • GPS:{' '}
+                      {s.lat.toFixed(4)}, {s.lng.toFixed(4)}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
+                    <button
+                      onClick={() => {
+                        setProductStoreFilter(s.id);
+                        setTab('products');
+                      }}
+                      className="flex-1 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-[11px] font-bold"
+                    >
+                      {lang === 'ar' ? 'الأصناف' : 'Items'}
+                    </button>
+                    <button
+                      onClick={() => openEditStoreModal(s)}
+                      className="px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[11px] font-bold flex items-center gap-1"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      {lang === 'ar' ? 'تعديل' : 'Edit'}
+                    </button>
+                    <button
+                      onClick={() => handleDeleteStore(s)}
+                      className="px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 text-[11px] font-bold flex items-center gap-1"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      {lang === 'ar' ? 'حذف' : 'Delete'}
+                    </button>
+                  </div>
                 </div>
-                <button
-                  type="submit"
-                  className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold flex items-center justify-center gap-1.5"
-                >
-                  <Plus className="w-4 h-4" />
-                  {lang === 'ar' ? 'إضافة المتجر' : 'Create Store'}
-                </button>
-              </form>
+              ))}
             </div>
           </div>
         )}
 
+        {/* PRODUCTS / ITEMS CRUD TAB */}
+        {tab === 'products' && (
+          <div className="space-y-4">
+            <div className="bg-white rounded-3xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2 flex-1">
+                <div className="relative flex-1 min-w-[200px]">
+                  <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3" />
+                  <input
+                    type="text"
+                    value={productSearch}
+                    onChange={(e) => setProductSearch(e.target.value)}
+                    placeholder={
+                      lang === 'ar' ? 'ابحث في الأصناف...' : 'Search products...'
+                    }
+                    className="w-full ps-9 pe-3 py-2.5 rounded-xl border border-slate-200 text-xs"
+                  />
+                </div>
+                <select
+                  value={productStoreFilter}
+                  onChange={(e) => setProductStoreFilter(e.target.value)}
+                  className="px-3 py-2.5 rounded-xl border border-slate-200 text-xs font-bold bg-slate-50"
+                >
+                  <option value="all">
+                    {lang === 'ar' ? 'كل المتاجر' : 'All Stores'}
+                  </option>
+                  {stores.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {lang === 'ar' ? s.nameAr : s.nameEn}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <button
+                onClick={openCreateProductModal}
+                className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-sm"
+              >
+                <Plus className="w-4 h-4" />
+                {lang === 'ar' ? 'إضافة صنف جديد' : 'Add Item'}
+              </button>
+            </div>
+
+            <div className="bg-white rounded-3xl border border-slate-200 p-4 shadow-sm overflow-x-auto">
+              <table className="w-full text-xs text-start border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 text-slate-500">
+                    <th className="py-2.5 px-2 text-start">
+                      {lang === 'ar' ? 'الصنف' : 'Item'}
+                    </th>
+                    <th className="py-2.5 px-2 text-start">
+                      {lang === 'ar' ? 'المتجر' : 'Store'}
+                    </th>
+                    <th className="py-2.5 px-2 text-start">
+                      {lang === 'ar' ? 'السعر' : 'Price'}
+                    </th>
+                    <th className="py-2.5 px-2 text-start">
+                      {lang === 'ar' ? 'الوزن' : 'Weight'}
+                    </th>
+                    <th className="py-2.5 px-2 text-start">
+                      {lang === 'ar' ? 'الحالة' : 'Status'}
+                    </th>
+                    <th className="py-2.5 px-2 text-start">
+                      {lang === 'ar' ? 'إجراءات' : 'Actions'}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredProducts.map((p) => (
+                    <tr key={p.id} className="hover:bg-slate-50">
+                      <td className="py-3 px-2">
+                        <div className="flex items-center gap-2">
+                          <span className="text-xl">{p.imageEmoji}</span>
+                          <div>
+                            <div className="font-extrabold text-slate-900">
+                              {lang === 'ar' ? p.nameAr : p.nameEn}
+                              {p.popular ? ' 🔥' : ''}
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              {lang === 'ar' ? p.nameEn : p.nameAr}
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="py-3 px-2 text-slate-600 font-semibold">
+                        {lang === 'ar' ? p.storeNameAr : p.storeNameEn}
+                      </td>
+                      <td className="py-3 px-2 font-extrabold text-teal-700">
+                        {p.price} {lang === 'ar' ? 'ج.م' : 'EGP'}
+                      </td>
+                      <td className="py-3 px-2 text-slate-500">{p.weightKg} kg</td>
+                      <td className="py-3 px-2">
+                        <span
+                          className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold ${
+                            p.isAvailable
+                              ? 'bg-emerald-100 text-emerald-700'
+                              : 'bg-rose-100 text-rose-700'
+                          }`}
+                        >
+                          {p.isAvailable
+                            ? lang === 'ar'
+                              ? 'متاح'
+                              : 'Available'
+                            : lang === 'ar'
+                            ? 'غير متاح'
+                            : 'Unavailable'}
+                        </span>
+                      </td>
+                      <td className="py-3 px-2">
+                        <div className="flex items-center gap-2">
+                          <button
+                            onClick={() => openEditProductModal(p)}
+                            className="px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold flex items-center gap-1"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            {lang === 'ar' ? 'تعديل' : 'Edit'}
+                          </button>
+                          <button
+                            onClick={() => handleDeleteProduct(p)}
+                            className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold flex items-center gap-1"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            {lang === 'ar' ? 'حذف' : 'Delete'}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* DRIVERS CRUD TAB */}
+        {tab === 'drivers' && (
+          <div className="space-y-4">
+            <div className="bg-white rounded-3xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
+              <div className="relative flex-1 min-w-[220px]">
+                <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3" />
+                <input
+                  type="text"
+                  value={driverSearch}
+                  onChange={(e) => setDriverSearch(e.target.value)}
+                  placeholder={
+                    lang === 'ar'
+                      ? 'ابحث بالاسم، البريد، أو رقم اللوحة...'
+                      : 'Search drivers...'
+                  }
+                  className="w-full ps-9 pe-3 py-2.5 rounded-xl border border-slate-200 text-xs"
+                />
+              </div>
+              <button
+                onClick={openCreateDriverModal}
+                className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-sm"
+              >
+                <Plus className="w-4 h-4" />
+                {lang === 'ar' ? 'إضافة دليفري جديد' : 'Add Driver'}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {filteredDrivers.map((d) => (
+                <div
+                  key={d.userId}
+                  className="bg-white rounded-3xl border border-slate-200 p-4 shadow-sm flex flex-col justify-between gap-3"
+                >
+                  <div className="space-y-1.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="font-extrabold text-sm text-slate-900">
+                          {VEHICLE_LABELS[d.vehicleType].emoji} {d.name}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {d.email} • {d.phone}
+                        </div>
+                      </div>
+                      <span
+                        className={`px-2.5 py-1 rounded-xl text-[10px] font-extrabold shrink-0 ${
+                          d.isOnline
+                            ? d.isAvailable
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-amber-100 text-amber-800'
+                            : 'bg-slate-200 text-slate-600'
+                        }`}
+                      >
+                        {d.isOnline
+                          ? d.isAvailable
+                            ? lang === 'ar'
+                              ? 'متاح'
+                              : 'Free'
+                            : lang === 'ar'
+                            ? 'في رحلة'
+                            : 'Busy'
+                          : lang === 'ar'
+                          ? 'غير متصل'
+                          : 'Offline'}
+                      </span>
+                    </div>
+                    <div className="text-xs text-slate-600">
+                      🚗 {d.plateNumber} • ⭐ {d.rating} • {d.completedTrips}{' '}
+                      {lang === 'ar' ? 'رحلة' : 'trips'} • {d.totalEarnings}{' '}
+                      {lang === 'ar' ? 'ج.م' : 'EGP'}
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      GPS: {d.lat.toFixed(4)}, {d.lng.toFixed(4)}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
+                    <button
+                      onClick={() => openEditDriverModal(d)}
+                      className="flex-1 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[11px] font-bold flex items-center justify-center gap-1"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      {lang === 'ar' ? 'تعديل' : 'Edit'}
+                    </button>
+                    <button
+                      onClick={() => handleDeleteDriver(d)}
+                      className="flex-1 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 text-[11px] font-bold flex items-center justify-center gap-1"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      {lang === 'ar' ? 'حذف' : 'Delete'}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* PROMOS */}
         {tab === 'promos' && (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
             <div className="bg-white rounded-3xl border border-slate-200 p-4 shadow-sm space-y-3">
@@ -946,6 +1609,7 @@ export default function App() {
           </div>
         )}
 
+        {/* ARCHITECTURE */}
         {tab === 'architecture' && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="bg-white rounded-3xl border border-slate-200 p-5 space-y-3">
@@ -973,11 +1637,11 @@ export default function App() {
               <ul className="text-xs text-slate-600 space-y-2">
                 <li className="flex items-center gap-2">
                   <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-                  <span>REST + JWT for state mutations (orders, GPS, promos, reviews)</span>
+                  <span>REST + JWT for CRUD, orders, GPS, promos & reviews</span>
                 </li>
                 <li className="flex items-center gap-2">
                   <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-                  <span>Socket.IO Rooms (`customer:id`, `driver:id`, `order:id`, `admin`)</span>
+                  <span>JWT-Authenticated Socket.IO Rooms (`customer:id`, `driver:id`, `admin`)</span>
                 </li>
                 <li className="flex items-center gap-2">
                   <Sparkles className="w-3.5 h-3.5 text-amber-500" />
@@ -992,6 +1656,585 @@ export default function App() {
           </div>
         )}
       </div>
+
+      {/* Store Create / Edit Modal */}
+      {storeModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-xl rounded-3xl shadow-2xl max-h-[90vh] overflow-y-auto p-5 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="font-extrabold text-base text-slate-900">
+                {editingStoreId
+                  ? lang === 'ar'
+                    ? 'تعديل بيانات المتجر'
+                    : 'Edit Store'
+                  : lang === 'ar'
+                  ? 'إضافة متجر جديد'
+                  : 'Create Store'}
+              </h3>
+              <button
+                onClick={() => setStoreModalOpen(false)}
+                className="p-2 rounded-xl bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveStore} className="space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  required
+                  placeholder={lang === 'ar' ? 'اسم المتجر بالعربية' : 'Arabic Name'}
+                  value={storeForm.nameAr}
+                  onChange={(e) =>
+                    setStoreForm({ ...storeForm, nameAr: e.target.value })
+                  }
+                  className="px-3 py-2.5 rounded-xl border border-slate-200"
+                />
+                <input
+                  required
+                  placeholder={lang === 'ar' ? 'اسم المتجر بالإنجليزية' : 'English Name'}
+                  value={storeForm.nameEn}
+                  onChange={(e) =>
+                    setStoreForm({ ...storeForm, nameEn: e.target.value })
+                  }
+                  className="px-3 py-2.5 rounded-xl border border-slate-200"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  placeholder={lang === 'ar' ? 'الوصف بالعربية' : 'Arabic Desc'}
+                  value={storeForm.descriptionAr}
+                  onChange={(e) =>
+                    setStoreForm({ ...storeForm, descriptionAr: e.target.value })
+                  }
+                  className="px-3 py-2.5 rounded-xl border border-slate-200"
+                />
+                <input
+                  placeholder={lang === 'ar' ? 'الوصف بالإنجليزية' : 'English Desc'}
+                  value={storeForm.descriptionEn}
+                  onChange={(e) =>
+                    setStoreForm({ ...storeForm, descriptionEn: e.target.value })
+                  }
+                  className="px-3 py-2.5 rounded-xl border border-slate-200"
+                />
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <select
+                  value={storeForm.category}
+                  onChange={(e) =>
+                    setStoreForm({
+                      ...storeForm,
+                      category: e.target.value as StoreCategory,
+                    })
+                  }
+                  className="px-3 py-2.5 rounded-xl border border-slate-200"
+                >
+                  {(Object.keys(STORE_CATEGORY_LABELS) as StoreCategory[]).map(
+                    (cat) => (
+                      <option key={cat} value={cat}>
+                        {STORE_CATEGORY_LABELS[cat].emoji}{' '}
+                        {lang === 'ar'
+                          ? STORE_CATEGORY_LABELS[cat].ar
+                          : STORE_CATEGORY_LABELS[cat].en}
+                      </option>
+                    )
+                  )}
+                </select>
+                <input
+                  placeholder="Emoji (🏪)"
+                  value={storeForm.imageEmoji}
+                  onChange={(e) =>
+                    setStoreForm({ ...storeForm, imageEmoji: e.target.value })
+                  }
+                  className="px-3 py-2.5 rounded-xl border border-slate-200"
+                />
+                <label className="flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-200 font-bold">
+                  <input
+                    type="checkbox"
+                    checked={storeForm.isOpen}
+                    onChange={(e) =>
+                      setStoreForm({ ...storeForm, isOpen: e.target.checked })
+                    }
+                  />
+                  {lang === 'ar' ? 'مفتوح للطلبات' : 'Open'}
+                </label>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  required
+                  placeholder={lang === 'ar' ? 'العنوان بالعربية' : 'Address AR'}
+                  value={storeForm.addressAr}
+                  onChange={(e) =>
+                    setStoreForm({ ...storeForm, addressAr: e.target.value })
+                  }
+                  className="px-3 py-2.5 rounded-xl border border-slate-200"
+                />
+                <input
+                  required
+                  placeholder={lang === 'ar' ? 'العنوان بالإنجليزية' : 'Address EN'}
+                  value={storeForm.addressEn}
+                  onChange={(e) =>
+                    setStoreForm({ ...storeForm, addressEn: e.target.value })
+                  }
+                  className="px-3 py-2.5 rounded-xl border border-slate-200"
+                />
+              </div>
+
+              <div className="grid grid-cols-4 gap-2">
+                <input
+                  type="number"
+                  step="0.0001"
+                  placeholder="Lat"
+                  value={storeForm.lat}
+                  onChange={(e) =>
+                    setStoreForm({ ...storeForm, lat: Number(e.target.value) })
+                  }
+                  className="px-3 py-2.5 rounded-xl border border-slate-200"
+                />
+                <input
+                  type="number"
+                  step="0.0001"
+                  placeholder="Lng"
+                  value={storeForm.lng}
+                  onChange={(e) =>
+                    setStoreForm({ ...storeForm, lng: Number(e.target.value) })
+                  }
+                  className="px-3 py-2.5 rounded-xl border border-slate-200"
+                />
+                <input
+                  type="number"
+                  placeholder={lang === 'ar' ? 'تجهيز (د)' : 'Prep (m)'}
+                  value={storeForm.prepMinutes}
+                  onChange={(e) =>
+                    setStoreForm({
+                      ...storeForm,
+                      prepMinutes: Number(e.target.value),
+                    })
+                  }
+                  className="px-3 py-2.5 rounded-xl border border-slate-200"
+                />
+                <input
+                  type="number"
+                  placeholder={lang === 'ar' ? 'رسوم أساس' : 'Base Fee'}
+                  value={storeForm.deliveryFeeBase}
+                  onChange={(e) =>
+                    setStoreForm({
+                      ...storeForm,
+                      deliveryFeeBase: Number(e.target.value),
+                    })
+                  }
+                  className="px-3 py-2.5 rounded-xl border border-slate-200"
+                />
+              </div>
+
+              <input
+                placeholder={lang === 'ar' ? 'رابط صورة الغلاف (اختياري)' : 'Cover Image URL (optional)'}
+                value={storeForm.coverUrl}
+                onChange={(e) =>
+                  setStoreForm({ ...storeForm, coverUrl: e.target.value })
+                }
+                className="w-full px-3 py-2.5 rounded-xl border border-slate-200"
+              />
+
+              <input
+                placeholder={lang === 'ar' ? 'الوسوم مفصولة بفاصلة (مثال: grill, healthy, fast)' : 'Tags comma-separated'}
+                value={storeForm.tagsText}
+                onChange={(e) =>
+                  setStoreForm({ ...storeForm, tagsText: e.target.value })
+                }
+                className="w-full px-3 py-2.5 rounded-xl border border-slate-200"
+              />
+
+              <button
+                type="submit"
+                className="w-full py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold"
+              >
+                {editingStoreId
+                  ? lang === 'ar'
+                    ? 'حفظ التعديلات'
+                    : 'Save Changes'
+                  : lang === 'ar'
+                  ? 'إنشاء المتجر'
+                  : 'Create Store'}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Product Create / Edit Modal */}
+      {productModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-xl rounded-3xl shadow-2xl max-h-[90vh] overflow-y-auto p-5 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="font-extrabold text-base text-slate-900">
+                {editingProductId
+                  ? lang === 'ar'
+                    ? 'تعديل بيانات الصنف'
+                    : 'Edit Product'
+                  : lang === 'ar'
+                  ? 'إضافة صنف جديد'
+                  : 'Add New Product'}
+              </h3>
+              <button
+                onClick={() => setProductModalOpen(false)}
+                className="p-2 rounded-xl bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveProduct} className="space-y-3 text-xs">
+              <select
+                required
+                value={productForm.storeId}
+                onChange={(e) =>
+                  setProductForm({ ...productForm, storeId: e.target.value })
+                }
+                className="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-bold"
+              >
+                <option value="">
+                  {lang === 'ar' ? 'اختر المتجر...' : 'Select Store...'}
+                </option>
+                {stores.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {lang === 'ar' ? s.nameAr : s.nameEn}
+                  </option>
+                ))}
+              </select>
+
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  required
+                  placeholder={lang === 'ar' ? 'اسم الصنف بالعربية' : 'Arabic Name'}
+                  value={productForm.nameAr}
+                  onChange={(e) =>
+                    setProductForm({ ...productForm, nameAr: e.target.value })
+                  }
+                  className="px-3 py-2.5 rounded-xl border border-slate-200"
+                />
+                <input
+                  required
+                  placeholder={lang === 'ar' ? 'اسم الصنف بالإنجليزية' : 'English Name'}
+                  value={productForm.nameEn}
+                  onChange={(e) =>
+                    setProductForm({ ...productForm, nameEn: e.target.value })
+                  }
+                  className="px-3 py-2.5 rounded-xl border border-slate-200"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  placeholder={lang === 'ar' ? 'الوصف بالعربية' : 'Arabic Desc'}
+                  value={productForm.descriptionAr}
+                  onChange={(e) =>
+                    setProductForm({
+                      ...productForm,
+                      descriptionAr: e.target.value,
+                    })
+                  }
+                  className="px-3 py-2.5 rounded-xl border border-slate-200"
+                />
+                <input
+                  placeholder={lang === 'ar' ? 'الوصف بالإنجليزية' : 'English Desc'}
+                  value={productForm.descriptionEn}
+                  onChange={(e) =>
+                    setProductForm({
+                      ...productForm,
+                      descriptionEn: e.target.value,
+                    })
+                  }
+                  className="px-3 py-2.5 rounded-xl border border-slate-200"
+                />
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <input
+                  type="number"
+                  step="0.5"
+                  required
+                  placeholder={lang === 'ar' ? 'السعر (ج.م)' : 'Price'}
+                  value={productForm.price}
+                  onChange={(e) =>
+                    setProductForm({
+                      ...productForm,
+                      price: Number(e.target.value),
+                    })
+                  }
+                  className="px-3 py-2.5 rounded-xl border border-slate-200 font-bold"
+                />
+                <input
+                  type="number"
+                  step="0.05"
+                  required
+                  placeholder={lang === 'ar' ? 'الوزن (كجم)' : 'Weight (kg)'}
+                  value={productForm.weightKg}
+                  onChange={(e) =>
+                    setProductForm({
+                      ...productForm,
+                      weightKg: Number(e.target.value),
+                    })
+                  }
+                  className="px-3 py-2.5 rounded-xl border border-slate-200"
+                />
+                <input
+                  placeholder="Emoji (📦)"
+                  value={productForm.imageEmoji}
+                  onChange={(e) =>
+                    setProductForm({
+                      ...productForm,
+                      imageEmoji: e.target.value,
+                    })
+                  }
+                  className="px-3 py-2.5 rounded-xl border border-slate-200"
+                />
+              </div>
+
+              <input
+                placeholder={lang === 'ar' ? 'رابط صورة الصنف (اختياري)' : 'Product Image URL (optional)'}
+                value={productForm.imageUrl}
+                onChange={(e) =>
+                  setProductForm({ ...productForm, imageUrl: e.target.value })
+                }
+                className="w-full px-3 py-2.5 rounded-xl border border-slate-200"
+              />
+
+              <input
+                placeholder={lang === 'ar' ? 'الوسوم مفصولة بفاصلة (healthy, fast)' : 'Tags comma-separated'}
+                value={productForm.tagsText}
+                onChange={(e) =>
+                  setProductForm({ ...productForm, tagsText: e.target.value })
+                }
+                className="w-full px-3 py-2.5 rounded-xl border border-slate-200"
+              />
+
+              <div className="flex gap-4">
+                <label className="flex items-center gap-2 font-bold">
+                  <input
+                    type="checkbox"
+                    checked={productForm.isAvailable}
+                    onChange={(e) =>
+                      setProductForm({
+                        ...productForm,
+                        isAvailable: e.target.checked,
+                      })
+                    }
+                  />
+                  {lang === 'ar' ? 'متاح للطلب' : 'Available'}
+                </label>
+                <label className="flex items-center gap-2 font-bold">
+                  <input
+                    type="checkbox"
+                    checked={productForm.popular}
+                    onChange={(e) =>
+                      setProductForm({
+                        ...productForm,
+                        popular: e.target.checked,
+                      })
+                    }
+                  />
+                  {lang === 'ar' ? 'مميز (الأكثر طلباً)' : 'Popular'}
+                </label>
+              </div>
+
+              <button
+                type="submit"
+                className="w-full py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold"
+              >
+                {editingProductId
+                  ? lang === 'ar'
+                    ? 'حفظ تعديل الصنف'
+                    : 'Save Product'
+                  : lang === 'ar'
+                  ? 'إضافة الصنف'
+                  : 'Create Product'}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Driver Create / Edit Modal */}
+      {driverModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-lg rounded-3xl shadow-2xl max-h-[90vh] overflow-y-auto p-5 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="font-extrabold text-base text-slate-900">
+                {editingDriverId
+                  ? lang === 'ar'
+                    ? 'تعديل بيانات الدليفري'
+                    : 'Edit Driver'
+                  : lang === 'ar'
+                  ? 'إضافة دليفري جديد'
+                  : 'Add New Driver'}
+              </h3>
+              <button
+                onClick={() => setDriverModalOpen(false)}
+                className="p-2 rounded-xl bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveDriver} className="space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  required
+                  placeholder={lang === 'ar' ? 'اسم الدليفري' : 'Driver Name'}
+                  value={driverForm.name}
+                  onChange={(e) =>
+                    setDriverForm({ ...driverForm, name: e.target.value })
+                  }
+                  className="px-3 py-2.5 rounded-xl border border-slate-200"
+                />
+                <input
+                  required
+                  placeholder={lang === 'ar' ? 'رقم الهاتف' : 'Phone'}
+                  value={driverForm.phone}
+                  onChange={(e) =>
+                    setDriverForm({ ...driverForm, phone: e.target.value })
+                  }
+                  className="px-3 py-2.5 rounded-xl border border-slate-200"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="email"
+                  required
+                  placeholder={lang === 'ar' ? 'البريد الإلكتروني' : 'Email'}
+                  value={driverForm.email}
+                  onChange={(e) =>
+                    setDriverForm({ ...driverForm, email: e.target.value })
+                  }
+                  className="px-3 py-2.5 rounded-xl border border-slate-200"
+                />
+                <input
+                  type="password"
+                  required={!editingDriverId}
+                  placeholder={
+                    editingDriverId
+                      ? lang === 'ar'
+                        ? 'كلمة مرور جديدة (اختياري)'
+                        : 'New Password (optional)'
+                      : lang === 'ar'
+                      ? 'كلمة المرور'
+                      : 'Password'
+                  }
+                  value={driverForm.password}
+                  onChange={(e) =>
+                    setDriverForm({ ...driverForm, password: e.target.value })
+                  }
+                  className="px-3 py-2.5 rounded-xl border border-slate-200"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <select
+                  value={driverForm.vehicleType}
+                  onChange={(e) =>
+                    setDriverForm({
+                      ...driverForm,
+                      vehicleType: e.target.value as VehicleType,
+                    })
+                  }
+                  className="px-3 py-2.5 rounded-xl border border-slate-200 font-bold"
+                >
+                  {(['motorcycle', 'car', 'bicycle'] as const).map((v) => (
+                    <option key={v} value={v}>
+                      {VEHICLE_LABELS[v].emoji}{' '}
+                      {lang === 'ar' ? VEHICLE_LABELS[v].ar : VEHICLE_LABELS[v].en}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  required
+                  placeholder={lang === 'ar' ? 'رقم اللوحة' : 'Plate Number'}
+                  value={driverForm.plateNumber}
+                  onChange={(e) =>
+                    setDriverForm({
+                      ...driverForm,
+                      plateNumber: e.target.value,
+                    })
+                  }
+                  className="px-3 py-2.5 rounded-xl border border-slate-200"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="number"
+                  step="0.0001"
+                  placeholder="Lat"
+                  value={driverForm.lat}
+                  onChange={(e) =>
+                    setDriverForm({ ...driverForm, lat: Number(e.target.value) })
+                  }
+                  className="px-3 py-2.5 rounded-xl border border-slate-200"
+                />
+                <input
+                  type="number"
+                  step="0.0001"
+                  placeholder="Lng"
+                  value={driverForm.lng}
+                  onChange={(e) =>
+                    setDriverForm({ ...driverForm, lng: Number(e.target.value) })
+                  }
+                  className="px-3 py-2.5 rounded-xl border border-slate-200"
+                />
+              </div>
+
+              <div className="flex gap-4">
+                <label className="flex items-center gap-2 font-bold">
+                  <input
+                    type="checkbox"
+                    checked={driverForm.isOnline}
+                    onChange={(e) =>
+                      setDriverForm({
+                        ...driverForm,
+                        isOnline: e.target.checked,
+                      })
+                    }
+                  />
+                  {lang === 'ar' ? 'متصل (Online)' : 'Online'}
+                </label>
+                {editingDriverId && (
+                  <label className="flex items-center gap-2 font-bold">
+                    <input
+                      type="checkbox"
+                      checked={driverForm.isAvailable}
+                      onChange={(e) =>
+                        setDriverForm({
+                          ...driverForm,
+                          isAvailable: e.target.checked,
+                        })
+                      }
+                    />
+                    {lang === 'ar' ? 'متاح لاستلام طلبات' : 'Available'}
+                  </label>
+                )}
+              </div>
+
+              <button
+                type="submit"
+                className="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold"
+              >
+                {editingDriverId
+                  ? lang === 'ar'
+                    ? 'حفظ تعديلات الدليفري'
+                    : 'Save Driver'
+                  : lang === 'ar'
+                  ? 'إضافة الدليفري'
+                  : 'Create Driver'}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Order Inspector Modal */}
       {inspectedOrder && (
@@ -1037,7 +2280,6 @@ export default function App() {
               </div>
             )}
 
-            {/* Nearest Driver Candidates Leaderboard */}
             <div className="space-y-2">
               <h4 className="font-extrabold text-xs text-slate-700">
                 {lang === 'ar'
@@ -1074,7 +2316,6 @@ export default function App() {
               )}
             </div>
 
-            {/* Order Chat Transcript */}
             <div className="space-y-2">
               <h4 className="font-extrabold text-xs text-slate-700 flex items-center gap-1.5">
                 <MessageSquare className="w-3.5 h-3.5 text-indigo-600" />

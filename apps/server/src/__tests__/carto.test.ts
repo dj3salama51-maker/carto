@@ -6,11 +6,14 @@ import {
   haversineDistanceKm,
   scoreDriverCandidate,
   type AIChatResponse,
+  type DriverProfile,
   type GeocodeResult,
   type Order,
   type OrderMessage,
+  type Product,
   type PromoCode,
   type SavedAddress,
+  type Store,
   type SystemMetrics,
 } from '@carto/shared';
 import { createApp } from '../app.js';
@@ -531,5 +534,136 @@ describe('Carto End-to-End Pro API Lifecycle', () => {
     assert.equal(secondZ2Res.status, 201);
     const secondZ2Order = ((await secondZ2Res.json()) as { order: Order }).order;
     assert.equal(secondZ2Order.driverId, 'user-driver-1');
+  });
+
+  it('supports Admin full CRUD (create, edit, FK-safe delete) for stores, products, and delivery drivers', async () => {
+    // 1. Store CRUD
+    const createStoreRes = await fetch(`${baseUrl}/api/admin/stores`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({
+        nameAr: 'متجر تجريبي',
+        nameEn: 'Test Store',
+        category: 'general',
+        lat: 30.05,
+        lng: 31.24,
+        addressAr: 'القاهرة',
+        addressEn: 'Cairo',
+      }),
+    });
+    assert.equal(createStoreRes.status, 201);
+    const createdStore = ((await createStoreRes.json()) as { store: Store }).store;
+
+    const editStoreRes = await fetch(`${baseUrl}/api/admin/stores/${createdStore.id}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({ nameAr: 'متجر معدل', isOpen: false }),
+    });
+    assert.equal(editStoreRes.status, 200);
+    const editedStore = ((await editStoreRes.json()) as { store: Store }).store;
+    assert.equal(editedStore.nameAr, 'متجر معدل');
+    assert.equal(editedStore.isOpen, false);
+
+    // 2. Product CRUD inside created store
+    const createProdRes = await fetch(`${baseUrl}/api/admin/products`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({
+        storeId: createdStore.id,
+        nameAr: 'صنف تجريبي',
+        nameEn: 'Test Item',
+        price: 120,
+      }),
+    });
+    assert.equal(createProdRes.status, 201);
+    const createdProd = ((await createProdRes.json()) as { product: Product }).product;
+
+    const editProdRes = await fetch(`${baseUrl}/api/admin/products/${createdProd.id}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({ price: 150, popular: true }),
+    });
+    assert.equal(editProdRes.status, 200);
+    const editedProd = ((await editProdRes.json()) as { product: Product }).product;
+    assert.equal(editedProd.price, 150);
+    assert.equal(editedProd.popular, true);
+
+    const listProdRes = await fetch(
+      `${baseUrl}/api/admin/products?storeId=${createdStore.id}`,
+      { headers: { Authorization: `Bearer ${adminToken}` } }
+    );
+    assert.equal(listProdRes.status, 200);
+    assert.equal(((await listProdRes.json()) as { products: Product[] }).products.length, 1);
+
+    const delProdRes = await fetch(`${baseUrl}/api/admin/products/${createdProd.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(delProdRes.status, 200);
+
+    // 3. Driver CRUD (including FK-safe deletion)
+    const createDrvRes = await fetch(`${baseUrl}/api/admin/drivers`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({
+        name: 'سائق تجريبي',
+        email: 'tempdriver@carto.app',
+        password: 'password123',
+        phone: '+201055555555',
+        vehicleType: 'car',
+        plateNumber: 'ت س ت 999',
+        lat: 30.0501,
+        lng: 31.2401,
+      }),
+    });
+    assert.equal(createDrvRes.status, 201);
+    const createdDrv = ((await createDrvRes.json()) as { driver: DriverProfile }).driver;
+
+    const editDrvRes = await fetch(`${baseUrl}/api/admin/drivers/${createdDrv.userId}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({ name: 'سائق معدل', vehicleType: 'motorcycle' }),
+    });
+    assert.equal(editDrvRes.status, 200);
+    const editedDrv = ((await editDrvRes.json()) as { driver: DriverProfile }).driver;
+    assert.equal(editedDrv.name, 'سائق معدل');
+    assert.equal(editedDrv.vehicleType, 'motorcycle');
+
+    const delDrvRes = await fetch(`${baseUrl}/api/admin/drivers/${createdDrv.userId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(delDrvRes.status, 200);
+
+    // Also verify FK-safe deletion of a store that had orders (store-carto-mart from previous test)
+    const delStoreWithOrdersRes = await fetch(`${baseUrl}/api/admin/stores/store-carto-mart`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(delStoreWithOrdersRes.status, 200);
+
+    const delCreatedStoreRes = await fetch(`${baseUrl}/api/admin/stores/${createdStore.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(delCreatedStoreRes.status, 200);
   });
 });

@@ -106,7 +106,7 @@ export function createApp(options?: CreateAppOptions) {
   app.use('/api', createGeoRouter(geoService));
   app.use('/api', createOrdersRouter(ordersService));
   app.use('/api', createAIRouter(aiService));
-  app.use('/api', createAdminRouter(db, aiService, io));
+  app.use('/api', createAdminRouter(db, aiService, io, geoService, events));
 
   // Ensure unknown API endpoints always return JSON 404 rather than SPA HTML
   app.use('/api', (_req, res) => {
