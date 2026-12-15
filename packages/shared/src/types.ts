@@ -138,6 +138,7 @@ export interface DriverMatchCandidate {
   lat: number;
   lng: number;
   distanceToStoreKm: number;
+  distanceToCustomerKm: number;
   totalTripKm: number;
   etaMinutes: number;
   score: number;
@@ -156,6 +157,7 @@ export interface OrderItem {
 
 export interface DispatchScoreInfo {
   distanceToStoreKm: number;
+  distanceToCustomerKm?: number;
   totalTripKm: number;
   score: number;
   vehicleType: VehicleType;

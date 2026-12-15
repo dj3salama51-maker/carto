@@ -9,14 +9,17 @@ export interface SeedOffset {
 }
 
 export const STORE_OFFSETS: SeedOffset[] = [
+  // Zone 1 (Downtown — closest to driver1 +0.0042, +0.0033)
   { id: 'store-nile-grill', dLat: 0.0052, dLng: 0.0041 },
-  { id: 'store-green-bowl', dLat: -0.0038, dLng: 0.0064 },
-  { id: 'store-carto-mart', dLat: 0.0031, dLng: -0.0055 },
-  { id: 'store-fresh-basket', dLat: -0.0072, dLng: -0.0042 },
-  { id: 'store-shifa-pharma', dLat: 0.0022, dLng: 0.0082 },
-  { id: 'store-care-plus', dLat: -0.0061, dLng: 0.0025 },
-  { id: 'store-bean-craft', dLat: 0.0079, dLng: -0.0021 },
-  { id: 'store-quick-tech', dLat: -0.0024, dLng: -0.0091 },
+  { id: 'store-shifa-pharma', dLat: 0.0022, dLng: 0.0052 },
+  { id: 'store-bean-craft', dLat: 0.0065, dLng: 0.0018 },
+  // Zone 2 (Zamalek/Dokki — closest to driver2 +0.0115, -0.0102)
+  { id: 'store-carto-mart', dLat: 0.0108, dLng: -0.0096 },
+  { id: 'store-quick-tech', dLat: 0.0124, dLng: -0.0112 },
+  // Zone 3 (Garden City/Maadi — closest to driver3 -0.014, +0.0095)
+  { id: 'store-green-bowl', dLat: -0.0132, dLng: 0.0088 },
+  { id: 'store-fresh-basket', dLat: -0.0148, dLng: 0.0104 },
+  { id: 'store-care-plus', dLat: -0.0125, dLng: 0.0078 },
 ];
 
 export const DRIVER_OFFSETS: SeedOffset[] = [

@@ -71,36 +71,28 @@ export interface DriverScoreInput {
 export interface DriverScoreResult {
   score: number;
   distanceToStoreKm: number;
+  distanceToCustomerKm: number;
   totalTripKm: number;
   etaMinutes: number;
 }
 
 /**
  * Scores a delivery driver candidate (lower score is better).
- * Balances driver proximity to the store, full trip distance, driver rating, and vehicle suitability.
+ * Actual GPS proximity to the pickup store is strictly primary;
+ * rating acts only as a gentle tie-breaker (~0.05 km max), and bicycles
+ * are penalized only when carrying heavy (>5 kg) orders.
  */
 export function scoreDriverCandidate(input: DriverScoreInput): DriverScoreResult {
   const distanceToStoreKm = haversineDistanceKm(input.driverLoc, input.storeLoc);
+  const distanceToCustomerKm = haversineDistanceKm(input.driverLoc, input.customerLoc);
   const storeToCustomerKm = haversineDistanceKm(input.storeLoc, input.customerLoc);
   const totalTripKm = roundTo(distanceToStoreKm + storeToCustomerKm, 2);
 
-  let vehiclePenalty = 0;
-  if (input.heavyOrder && input.vehicleType === 'bicycle') {
-    vehiclePenalty += 3.5;
-  } else if (totalTripKm > 6 && input.vehicleType === 'bicycle') {
-    vehiclePenalty += 2.2;
-  } else if (input.vehicleType === 'motorcycle') {
-    vehiclePenalty -= 0.15;
-  }
+  const clampedRating = Math.min(5, Math.max(0, input.rating));
+  const ratingTieBreaker = roundTo((5 - clampedRating) * 0.05, 3);
+  const heavyPenalty = input.heavyOrder && input.vehicleType === 'bicycle' ? 2.0 : 0;
 
-  // Lower score wins: distance to store has strongest weight, moderated by driver rating.
-  const score = roundTo(
-    distanceToStoreKm * 0.65 +
-      totalTripKm * 0.25 -
-      input.rating * 0.35 +
-      vehiclePenalty,
-    3
-  );
+  const score = roundTo(distanceToStoreKm + ratingTieBreaker + heavyPenalty, 3);
 
   const etaMinutes = estimateEtaMinutes(
     totalTripKm,
@@ -111,6 +103,7 @@ export function scoreDriverCandidate(input: DriverScoreInput): DriverScoreResult
   return {
     score,
     distanceToStoreKm,
+    distanceToCustomerKm,
     totalTripKm,
     etaMinutes,
   };

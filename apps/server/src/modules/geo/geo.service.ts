@@ -150,6 +150,20 @@ export class GeoService {
     }
   ): DriverMatchCandidate[] {
     const excludeSet = new Set(options?.excludeDriverIds ?? []);
+
+    // Also exclude drivers who already have an active or pending-acceptance order
+    const busyRows = this.db
+      .prepare(`
+        SELECT DISTINCT driver_id
+        FROM orders
+        WHERE driver_id IS NOT NULL
+          AND status IN ('assigned', 'accepted', 'preparing', 'picked_up', 'on_the_way')
+      `)
+      .all() as unknown as Array<{ driver_id: string }>;
+    for (const row of busyRows) {
+      excludeSet.add(row.driver_id);
+    }
+
     const candidates = this.listDrivers({ onlineOnly: true, availableOnly: true }).filter(
       (d) => !excludeSet.has(d.userId)
     );
@@ -175,6 +189,7 @@ export class GeoService {
         lat: d.lat,
         lng: d.lng,
         distanceToStoreKm: result.distanceToStoreKm,
+        distanceToCustomerKm: result.distanceToCustomerKm,
         totalTripKm: result.totalTripKm,
         etaMinutes: result.etaMinutes,
         score: result.score,

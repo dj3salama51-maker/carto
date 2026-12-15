@@ -62,6 +62,29 @@ describe('Carto Core Geo & Scoring', () => {
       heavyOrder: true,
     });
     assert.ok(carHeavy.score < bikeHeavy.score, 'Heavy order should favor car over bicycle');
+
+    // Strictly nearest bicycle must beat a farther motorcycle even on >6km trips
+    const farCustomer = { lat: 30.14, lng: 31.34 };
+    const closeBike = scoreDriverCandidate({
+      driverLoc: { lat: 30.0497, lng: 31.2399 },
+      storeLoc: store,
+      customerLoc: farCustomer,
+      rating: 4.7,
+      vehicleType: 'bicycle',
+      heavyOrder: false,
+    });
+    const fartherMoto = scoreDriverCandidate({
+      driverLoc: { lat: 30.068, lng: 31.258 },
+      storeLoc: store,
+      customerLoc: farCustomer,
+      rating: 4.95,
+      vehicleType: 'motorcycle',
+      heavyOrder: false,
+    });
+    assert.ok(
+      closeBike.score < fartherMoto.score,
+      'Closer bicycle should beat farther motorcycle on normal orders'
+    );
   });
 });
 
@@ -441,5 +464,72 @@ describe('Carto End-to-End Pro API Lifecycle', () => {
         reject(err);
       });
     });
+  });
+
+  it('dispatches Zone 2 & Zone 3 stores to their nearest driver and avoids double-assigning busy drivers', async () => {
+    // Reset demo fleet & stores back to their 3 zone centers
+    const resetRes = await fetch(`${baseUrl}/api/geo/relocate-demo-fleet`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lat: 30.0444, lng: 31.2357 }),
+    });
+    assert.equal(resetRes.status, 200);
+
+    // Zone 2 store (store-carto-mart) is closest to driver2
+    const z2OrderRes = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${customerToken}`,
+      },
+      body: JSON.stringify({
+        storeId: 'store-carto-mart',
+        items: [{ productId: 'prod-9', quantity: 1 }],
+        deliveryAddress: 'الزمالك',
+        deliveryLat: 30.055,
+        deliveryLng: 31.225,
+      }),
+    });
+    assert.equal(z2OrderRes.status, 201);
+    const z2Order = ((await z2OrderRes.json()) as { order: Order }).order;
+    assert.equal(z2Order.driverId, 'user-driver-2');
+
+    // Zone 3 store (store-green-bowl) is closest to driver3
+    const z3OrderRes = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${customerToken}`,
+      },
+      body: JSON.stringify({
+        storeId: 'store-green-bowl',
+        items: [{ productId: 'prod-5', quantity: 1 }],
+        deliveryAddress: 'جاردن سيتي',
+        deliveryLat: 30.031,
+        deliveryLng: 31.245,
+      }),
+    });
+    assert.equal(z3OrderRes.status, 201);
+    const z3Order = ((await z3OrderRes.json()) as { order: Order }).order;
+    assert.equal(z3Order.driverId, 'user-driver-3');
+
+    // Second concurrent order at Zone 2 while driver2 and driver3 are already assigned -> must pick free driver1
+    const secondZ2Res = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${customerToken}`,
+      },
+      body: JSON.stringify({
+        storeId: 'store-quick-tech',
+        items: [{ productId: 'prod-27', quantity: 1 }],
+        deliveryAddress: 'الزمالك',
+        deliveryLat: 30.055,
+        deliveryLng: 31.225,
+      }),
+    });
+    assert.equal(secondZ2Res.status, 201);
+    const secondZ2Order = ((await secondZ2Res.json()) as { order: Order }).order;
+    assert.equal(secondZ2Order.driverId, 'user-driver-1');
   });
 });

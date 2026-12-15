@@ -16,6 +16,7 @@ import {
   Package,
   Phone,
   Plus,
+  Radar,
   RotateCcw,
   Search,
   Send,
@@ -39,6 +40,7 @@ import {
   VEHICLE_LABELS,
   type AIChatResponse,
   type AIRecommendation,
+  type DriverMatchCandidate,
   type LanguageCode,
   type Order,
   type OrderMessage,
@@ -183,6 +185,7 @@ export default function App() {
   const [promoError, setPromoError] = useState('');
   const [aiAssistedOrder, setAiAssistedOrder] = useState(false);
   const [placingOrder, setPlacingOrder] = useState(false);
+  const [nearestCandidates, setNearestCandidates] = useState<DriverMatchCandidate[]>([]);
 
   // AI Assistant Chat
   const [aiMessages, setAiMessages] = useState<ChatMessage[]>([]);
@@ -289,6 +292,22 @@ export default function App() {
   useEffect(() => {
     if (token) loadCatalogAndRecs();
   }, [token, loadCatalogAndRecs]);
+
+  useEffect(() => {
+    if (!token || tab !== 'cart' || !cartStore) {
+      setNearestCandidates([]);
+      return;
+    }
+    const heavyOrder =
+      cartItems.reduce((sum, i) => sum + i.product.weightKg * i.quantity, 0) > 5;
+    apiRequest<{ candidates: DriverMatchCandidate[] }>(
+      `/api/geo/nearest-drivers?storeLat=${cartStore.lat}&storeLng=${cartStore.lng}&customerLat=${gps.lat}&customerLng=${gps.lng}&heavyOrder=${heavyOrder}`,
+      {},
+      token
+    )
+      .then((res) => setNearestCandidates(res.candidates))
+      .catch(() => setNearestCandidates([]));
+  }, [token, tab, cartStore, gps.lat, gps.lng, cartItems]);
 
   // Socket.IO Real-Time Connection
   useEffect(() => {
@@ -1684,6 +1703,66 @@ export default function App() {
                     placeholder={t.notesPlaceholder}
                     className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-teal-500"
                   />
+                </div>
+
+                {/* Live Nearest-Driver Radar Preview */}
+                <div className="bg-slate-900 text-white rounded-3xl p-4 space-y-2.5 shadow-md">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-extrabold text-emerald-400 flex items-center gap-1.5">
+                      <Radar className="w-4 h-4 animate-pulse" />
+                      {lang === 'ar'
+                        ? 'رادار أقرب دليفري متاح الآن'
+                        : 'Live Nearest-Driver Radar'}
+                    </span>
+                    <span className="text-[11px] text-slate-400">
+                      {nearestCandidates.length}{' '}
+                      {lang === 'ar' ? 'سائق متاح' : 'available'}
+                    </span>
+                  </div>
+                  {nearestCandidates.length === 0 ? (
+                    <div className="text-xs text-slate-300">
+                      {lang === 'ar'
+                        ? 'لا يوجد سائق متاح حالياً — سيتم وضع الطلب في قائمة الانتظار'
+                        : 'No free rider right now — order will queue for next available rider'}
+                    </div>
+                  ) : (
+                    <>
+                      <div className="bg-white/10 rounded-2xl p-3 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="w-9 h-9 rounded-xl bg-emerald-500 text-slate-950 flex items-center justify-center text-lg shrink-0">
+                            {VEHICLE_LABELS[nearestCandidates[0].vehicleType].emoji}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="font-extrabold text-xs truncate">
+                              #1 {nearestCandidates[0].name} • ⭐{' '}
+                              {nearestCandidates[0].rating}
+                            </div>
+                            <div className="text-[11px] text-emerald-300">
+                              {nearestCandidates[0].distanceToStoreKm} {t.km}{' '}
+                              {lang === 'ar' ? 'للمتجر' : 'to store'} •{' '}
+                              {nearestCandidates[0].distanceToCustomerKm} {t.km}{' '}
+                              {lang === 'ar' ? 'منك' : 'from you'}
+                            </div>
+                          </div>
+                        </div>
+                        <span className="px-2.5 py-1 rounded-xl bg-emerald-500/20 text-emerald-300 text-[11px] font-extrabold shrink-0">
+                          ~{nearestCandidates[0].etaMinutes} {t.min}
+                        </span>
+                      </div>
+                      {nearestCandidates.length > 1 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {nearestCandidates.slice(1, 3).map((c, idx) => (
+                            <span
+                              key={c.driverId}
+                              className="px-2.5 py-1 rounded-xl bg-white/5 border border-white/10 text-[10px] text-slate-300"
+                            >
+                              #{idx + 2} {c.name} ({c.distanceToStoreKm} {t.km})
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  )}
                 </div>
 
                 {/* Totals */}

@@ -324,12 +324,13 @@ export class OrdersService {
     const dispatchScore: DispatchScoreInfo | null = chosen
       ? {
           distanceToStoreKm: chosen.distanceToStoreKm,
+          distanceToCustomerKm: chosen.distanceToCustomerKm,
           totalTripKm: chosen.totalTripKm,
           score: chosen.score,
           vehicleType: chosen.vehicleType,
           driverRating: chosen.rating,
-          reasonAr: `الأقرب للمتجر (${chosen.distanceToStoreKm} كم) بتقييم ${chosen.rating}★`,
-          reasonEn: `Nearest to store (${chosen.distanceToStoreKm} km) • ${chosen.rating}★`,
+          reasonAr: `الأقرب للمتجر (${chosen.distanceToStoreKm} كم • ${chosen.distanceToCustomerKm} كم منك)`,
+          reasonEn: `Nearest to store (${chosen.distanceToStoreKm} km • ${chosen.distanceToCustomerKm} km from you)`,
         }
       : null;
 
@@ -464,12 +465,13 @@ export class OrdersService {
     if (nextDriver) {
       const dispatchScore: DispatchScoreInfo = {
         distanceToStoreKm: nextDriver.distanceToStoreKm,
+        distanceToCustomerKm: nextDriver.distanceToCustomerKm,
         totalTripKm: nextDriver.totalTripKm,
         score: nextDriver.score,
         vehicleType: nextDriver.vehicleType,
         driverRating: nextDriver.rating,
-        reasonAr: `تحويل تلقائي للأقرب (${nextDriver.distanceToStoreKm} كم) بتقييم ${nextDriver.rating}★`,
-        reasonEn: `Auto-cascaded to nearest (${nextDriver.distanceToStoreKm} km) • ${nextDriver.rating}★`,
+        reasonAr: `تحويل تلقائي للأقرب (${nextDriver.distanceToStoreKm} كم • ${nextDriver.distanceToCustomerKm} كم منك)`,
+        reasonEn: `Auto-cascaded to nearest (${nextDriver.distanceToStoreKm} km • ${nextDriver.distanceToCustomerKm} km from you)`,
       };
 
       const nextTimeline = [
@@ -618,8 +620,14 @@ export class OrdersService {
         lng: order.deliveryLng,
       });
 
+    const distToCustomer = haversineDistanceKm(
+      { lat: driver.lat, lng: driver.lng },
+      { lat: order.deliveryLat, lng: order.deliveryLng }
+    );
+
     const dispatchScore: DispatchScoreInfo = {
       distanceToStoreKm: dist,
+      distanceToCustomerKm: distToCustomer,
       totalTripKm: Math.round(totalTripKm * 100) / 100,
       score: dist,
       vehicleType: driver.vehicleType,
