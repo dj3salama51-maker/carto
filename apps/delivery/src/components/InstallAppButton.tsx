@@ -17,7 +17,29 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
 }
 
-let sharedDeferredPrompt: BeforeInstallPromptEvent | null = null;
+declare global {
+  interface Window {
+    __cartoInstallPrompt?: BeforeInstallPromptEvent | null;
+  }
+}
+
+function getDeferredPrompt(): BeforeInstallPromptEvent | null {
+  if (typeof window === 'undefined') return null;
+  return window.__cartoInstallPrompt ?? null;
+}
+
+function clearDeferredPrompt() {
+  if (typeof window !== 'undefined') {
+    window.__cartoInstallPrompt = null;
+  }
+}
+
+function isInAppBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent.toLowerCase();
+  return /whatsapp|fban|fbav|instagram|telegram|line\/|snapchat|\bwv\b/.test(ua);
+}
+
 const listeners = new Set<() => void>();
 
 function notifyListeners() {
@@ -27,12 +49,16 @@ function notifyListeners() {
 if (typeof window !== 'undefined') {
   window.addEventListener('beforeinstallprompt', (e) => {
     e.preventDefault();
-    sharedDeferredPrompt = e as BeforeInstallPromptEvent;
+    window.__cartoInstallPrompt = e as BeforeInstallPromptEvent;
     notifyListeners();
   });
-
+  window.addEventListener('carto:install-ready', () => notifyListeners());
+  window.addEventListener('carto:app-installed', () => {
+    clearDeferredPrompt();
+    notifyListeners();
+  });
   window.addEventListener('appinstalled', () => {
-    sharedDeferredPrompt = null;
+    clearDeferredPrompt();
     notifyListeners();
   });
 }
@@ -63,8 +89,9 @@ export function InstallAppButton({
   lang,
   variant = 'header',
 }: InstallAppButtonProps) {
-  const [hasPrompt, setHasPrompt] = useState<boolean>(() => Boolean(sharedDeferredPrompt));
+  const [hasPrompt, setHasPrompt] = useState<boolean>(() => Boolean(getDeferredPrompt()));
   const [installed, setInstalled] = useState<boolean>(() => isRunningStandalone());
+  const [inApp] = useState<boolean>(() => isInAppBrowser());
   const [modalOpen, setModalOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [guideOs, setGuideOs] = useState<'android' | 'ios' | 'desktop'>(() =>
@@ -73,9 +100,10 @@ export function InstallAppButton({
 
   useEffect(() => {
     const sync = () => {
-      setHasPrompt(Boolean(sharedDeferredPrompt));
+      setHasPrompt(Boolean(getDeferredPrompt()));
       setInstalled(isRunningStandalone());
     };
+    sync();
     listeners.add(sync);
     const mq = window.matchMedia('(display-mode: standalone)');
     const onChange = () => sync();
@@ -99,11 +127,12 @@ export function InstallAppButton({
   }
 
   const handleInstallClick = async () => {
-    if (sharedDeferredPrompt) {
+    const deferred = getDeferredPrompt();
+    if (deferred) {
       try {
-        await sharedDeferredPrompt.prompt();
-        const choice = await sharedDeferredPrompt.userChoice;
-        sharedDeferredPrompt = null;
+        await deferred.prompt();
+        const choice = await deferred.userChoice;
+        clearDeferredPrompt();
         notifyListeners();
         if (choice.outcome === 'accepted') {
           setInstalled(true);
@@ -178,7 +207,7 @@ export function InstallAppButton({
       {modalOpen &&
         createPortal(
           <div
-            className="fixed inset-0 z-[90] bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4"
+            className="fixed inset-0 z-[1200] bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4"
             dir={lang === 'ar' ? 'rtl' : 'ltr'}
           >
             <div className="bg-slate-900 text-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-700 space-y-5 relative">
@@ -207,6 +236,25 @@ export function InstallAppButton({
                   </p>
                 </div>
               </div>
+
+              {inApp && (
+                <div className="rounded-2xl bg-amber-500/15 border border-amber-400/50 p-3 space-y-2 text-xs text-amber-200">
+                  <div className="font-extrabold">
+                    {lang === 'ar'
+                      ? '⚠️ أنت تفتح الرابط من داخل متصفح تطبيق (واتساب/فيسبوك) — لا يدعم التثبيت مباشرة.'
+                      : '⚠️ In-app browser detected (WhatsApp/Facebook). Open in Chrome/Safari to install.'}
+                  </div>
+                  {guideOs === 'android' && (
+                    <a
+                      href={`intent://${window.location.host}${import.meta.env.BASE_URL}#Intent;scheme=https;package=com.android.chrome;end`}
+                      className="w-full py-2 px-3 rounded-xl bg-amber-400 hover:bg-amber-500 text-slate-950 font-extrabold text-xs flex items-center justify-center gap-1.5"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      {lang === 'ar' ? 'فتح في Chrome للتثبيت المباشر' : 'Open in Chrome to Install'}
+                    </a>
+                  )}
+                </div>
+              )}
 
               {hasPrompt && (
                 <button

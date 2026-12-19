@@ -1,9 +1,31 @@
-self.addEventListener('install', () => {
-  self.skipWaiting();
+const CACHE_NAME = 'carto-admin-v2';
+const SHELL_ASSETS = [
+  '/admin/',
+  '/admin/manifest.webmanifest',
+  '/admin/icon-192.png',
+  '/admin/icon-512.png',
+  '/admin/icon.svg',
+];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches
+      .open(CACHE_NAME)
+      .then((cache) => cache.addAll(SHELL_ASSETS))
+      .catch(() => {})
+      .then(() => self.skipWaiting())
+  );
 });
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+      )
+      .then(() => self.clients.claim())
+  );
 });
 
 self.addEventListener('fetch', (event) => {
@@ -16,7 +38,23 @@ self.addEventListener('fetch', (event) => {
   ) {
     return;
   }
+
   event.respondWith(
-    fetch(event.request).catch(() => caches.match(event.request))
+    fetch(event.request)
+      .then((response) => {
+        if (response && response.ok && event.request.mode === 'navigate') {
+          const copy = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put('/admin/', copy)).catch(() => {});
+        }
+        return response;
+      })
+      .catch(async () => {
+        const cached = await caches.match(event.request);
+        if (cached) return cached;
+        if (event.request.mode === 'navigate') {
+          return (await caches.match('/admin/')) || Response.error();
+        }
+        return Response.error();
+      })
   );
 });

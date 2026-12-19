@@ -58,13 +58,28 @@ function mountSpaApp(
     return false;
   }
 
+  const staticOptions: NonNullable<Parameters<typeof express.static>[1]> = {
+    setHeaders: (res, filePath) => {
+      const base = path.basename(filePath);
+      if (base === 'sw.js') {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.setHeader('Service-Worker-Allowed', mountPath === '/' ? '/' : `${mountPath}/`);
+      } else if (base === 'manifest.webmanifest') {
+        res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+      } else if (base === 'index.html') {
+        res.setHeader('Cache-Control', 'no-cache');
+      }
+    },
+  };
+
   if (mountPath !== '/') {
-    app.use(mountPath, express.static(distDir));
+    app.use(mountPath, express.static(distDir, staticOptions));
     app.get(`${mountPath}/*`, (_req, res) => {
       res.sendFile(indexHtml);
     });
   } else {
-    app.use('/', express.static(distDir));
+    app.use('/', express.static(distDir, staticOptions));
     app.get('*', (req, res, next) => {
       if (
         req.path.startsWith('/api') ||
