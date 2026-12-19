@@ -719,6 +719,67 @@ export default function App() {
     };
   }, [trackedOrder?.driverId, socketConnected]);
 
+  // Fetch live actual road route from moving driver to current destination (Store or Customer)
+  useEffect(() => {
+    if (!token || !trackedOrder || !trackedOrder.driverId) {
+      return;
+    }
+    if (!['assigned', 'accepted', 'preparing', 'picked_up', 'on_the_way'].includes(trackedOrder.status)) {
+      return;
+    }
+    const livePos = liveDriverPos[trackedOrder.driverId];
+    const dLat = livePos?.lat ?? trackedOrder.driverLat;
+    const dLng = livePos?.lng ?? trackedOrder.driverLng;
+    if (dLat == null || dLng == null) return;
+
+    const goingToStore = ['assigned', 'accepted', 'preparing'].includes(trackedOrder.status);
+    const toLat = goingToStore
+      ? trackedOrder.storeLat ?? trackedOrder.deliveryLat
+      : trackedOrder.deliveryLat;
+    const toLng = goingToStore
+      ? trackedOrder.storeLng ?? trackedOrder.deliveryLng
+      : trackedOrder.deliveryLng;
+
+    const reqKey = `${trackedOrder.id}:${goingToStore ? 'store' : 'customer'}:${dLat.toFixed(3)},${dLng.toFixed(3)}->${toLat.toFixed(4)},${toLng.toFixed(4)}`;
+    if (lastRouteKeyRef.current === reqKey) return;
+    lastRouteKeyRef.current = reqKey;
+
+    let cancelled = false;
+    apiRequest<{ route: RouteDistanceResult }>(
+      `/api/geo/route?fromLat=${dLat}&fromLng=${dLng}&toLat=${toLat}&toLng=${toLng}`,
+      {},
+      token
+    )
+      .then((res) => {
+        if (!cancelled) {
+          setLiveDriverRoute({
+            orderId: trackedOrder.id,
+            target: goingToStore ? 'store' : 'customer',
+            route: res.route,
+          });
+        }
+      })
+      .catch(() => {
+        // ignore transient errors; fallback polyline stays visible
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    token,
+    trackedOrder?.id,
+    trackedOrder?.status,
+    trackedOrder?.driverId,
+    trackedOrder?.driverLat,
+    trackedOrder?.driverLng,
+    trackedOrder?.storeLat,
+    trackedOrder?.storeLng,
+    trackedOrder?.deliveryLat,
+    trackedOrder?.deliveryLng,
+    liveDriverPos,
+  ]);
+
   const isFavorited = useCallback(
     (targetType: 'store' | 'product', targetId: string) =>
       favorites.some((f) => f.targetType === targetType && f.targetId === targetId),
@@ -1336,67 +1397,6 @@ export default function App() {
     setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
     apiRequest('/api/notifications/read-all', { method: 'POST' }, token).catch(() => {});
   };
-
-  // Fetch live actual road route from moving driver to current destination (Store or Customer)
-  useEffect(() => {
-    if (!token || !trackedOrder || !trackedOrder.driverId) {
-      return;
-    }
-    if (!['assigned', 'accepted', 'preparing', 'picked_up', 'on_the_way'].includes(trackedOrder.status)) {
-      return;
-    }
-    const livePos = liveDriverPos[trackedOrder.driverId];
-    const dLat = livePos?.lat ?? trackedOrder.driverLat;
-    const dLng = livePos?.lng ?? trackedOrder.driverLng;
-    if (dLat == null || dLng == null) return;
-
-    const goingToStore = ['assigned', 'accepted', 'preparing'].includes(trackedOrder.status);
-    const toLat = goingToStore
-      ? trackedOrder.storeLat ?? trackedOrder.deliveryLat
-      : trackedOrder.deliveryLat;
-    const toLng = goingToStore
-      ? trackedOrder.storeLng ?? trackedOrder.deliveryLng
-      : trackedOrder.deliveryLng;
-
-    const reqKey = `${trackedOrder.id}:${goingToStore ? 'store' : 'customer'}:${dLat.toFixed(3)},${dLng.toFixed(3)}->${toLat.toFixed(4)},${toLng.toFixed(4)}`;
-    if (lastRouteKeyRef.current === reqKey) return;
-    lastRouteKeyRef.current = reqKey;
-
-    let cancelled = false;
-    apiRequest<{ route: RouteDistanceResult }>(
-      `/api/geo/route?fromLat=${dLat}&fromLng=${dLng}&toLat=${toLat}&toLng=${toLng}`,
-      {},
-      token
-    )
-      .then((res) => {
-        if (!cancelled) {
-          setLiveDriverRoute({
-            orderId: trackedOrder.id,
-            target: goingToStore ? 'store' : 'customer',
-            route: res.route,
-          });
-        }
-      })
-      .catch(() => {
-        // ignore transient errors; fallback polyline stays visible
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    token,
-    trackedOrder?.id,
-    trackedOrder?.status,
-    trackedOrder?.driverId,
-    trackedOrder?.driverLat,
-    trackedOrder?.driverLng,
-    trackedOrder?.storeLat,
-    trackedOrder?.storeLng,
-    trackedOrder?.deliveryLat,
-    trackedOrder?.deliveryLng,
-    liveDriverPos,
-  ]);
 
   // Tracking Map Markers & Multi-Leg Actual Road Polylines
   const trackingMarkers: MapMarker[] = [];
