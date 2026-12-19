@@ -1,0 +1,240 @@
+name: Build Android APKs
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/build-apks.yml'
+      - 'apps/customer/public/icon-512.png'
+      - 'apps/delivery/public/icon-512.png'
+      - 'apps/admin/public/icon-512.png'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - key: customer
+            app_id: app.carto.customer
+            app_name: "Carto"
+            url: "https://carto-production-61c6bd43.up.railway.app/"
+            icon: "apps/customer/public/icon-512.png"
+            apk_name: "carto-customer.apk"
+          - key: delivery
+            app_id: app.carto.delivery
+            app_name: "Carto Captain"
+            url: "https://carto-production-61c6bd43.up.railway.app/delivery/"
+            icon: "apps/delivery/public/icon-512.png"
+            apk_name: "carto-delivery.apk"
+          - key: admin
+            app_id: app.carto.admin
+            app_name: "Carto Admin"
+            url: "https://carto-production-61c6bd43.up.railway.app/admin/"
+            icon: "apps/admin/public/icon-512.png"
+            apk_name: "carto-admin.apk"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Pillow for launcher icons
+        run: python3 -m pip install --quiet pillow
+
+      - name: Build ${{ matrix.apk_name }} with Capacitor
+        shell: bash
+        env:
+          APP_KEY: ${{ matrix.key }}
+          APP_ID: ${{ matrix.app_id }}
+          APP_NAME: ${{ matrix.app_name }}
+          APP_URL: ${{ matrix.url }}
+          ICON_SRC: ${{ matrix.icon }}
+          APK_NAME: ${{ matrix.apk_name }}
+          VERSION_CODE: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          WORK="/tmp/carto-apk/${APP_KEY}"
+          rm -rf "$WORK"
+          mkdir -p "$WORK/www" "$GITHUB_WORKSPACE/dist-apks"
+
+          cat > "$WORK/www/index.html" <<EOF
+          <!doctype html>
+          <html lang="ar" dir="rtl">
+          <head>
+            <meta charset="UTF-8" />
+            <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+            <title>${APP_NAME}</title>
+            <style>
+              body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:#0D132B; color:#fff; display:flex; align-items:center; justify-content:center; min-height:100vh; text-align:center; padding:24px; }
+              .card { max-width:340px; background:#151d3f; border:1px solid rgba(255,255,255,0.12); border-radius:24px; padding:28px; }
+              button { margin-top:16px; width:100%; padding:14px; border:0; border-radius:14px; background:linear-gradient(90deg,#7c3aed,#14b8a6); color:#fff; font-weight:800; font-size:15px; }
+            </style>
+          </head>
+          <body>
+            <div class="card">
+              <h2>${APP_NAME}</h2>
+              <p>تعذر الاتصال بالإنترنت حالياً. تحقق من الشبكة وأعد المحاولة.</p>
+              <button onclick="location.href='${APP_URL}'">إعادة المحاولة</button>
+            </div>
+          </body>
+          </html>
+          EOF
+
+          cd "$WORK"
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund @capacitor/core@^6.1.2 @capacitor/cli@^6.1.2 @capacitor/android@^6.1.2
+
+          cat > "$WORK/capacitor.config.json" <<EOF
+          {
+            "appId": "${APP_ID}",
+            "appName": "${APP_NAME}",
+            "webDir": "www",
+            "server": {
+              "url": "${APP_URL}",
+              "cleartext": false,
+              "androidScheme": "https",
+              "errorPath": "index.html"
+            },
+            "android": {
+              "backgroundColor": "#0D132B",
+              "allowMixedContent": false
+            }
+          }
+          EOF
+
+          npx cap add android
+
+          python3 - "$WORK" "$GITHUB_WORKSPACE/$ICON_SRC" "$VERSION_CODE" <<'PY'
+          import os, re, sys
+          from PIL import Image, ImageDraw
+
+          work, icon_path, version_code = sys.argv[1], sys.argv[2], int(sys.argv[3])
+          manifest_path = os.path.join(work, "android/app/src/main/AndroidManifest.xml")
+          with open(manifest_path, "r", encoding="utf-8") as f:
+              manifest = f.read()
+
+          perms = [
+              "android.permission.INTERNET",
+              "android.permission.ACCESS_NETWORK_STATE",
+              "android.permission.ACCESS_FINE_LOCATION",
+              "android.permission.ACCESS_COARSE_LOCATION",
+              "android.permission.VIBRATE",
+          ]
+          missing = [
+              f'    <uses-permission android:name="{p}" />'
+              for p in perms
+              if p not in manifest
+          ]
+          if missing:
+              manifest = manifest.replace("<application", "\n".join(missing) + "\n\n    <application", 1)
+          with open(manifest_path, "w", encoding="utf-8") as f:
+              f.write(manifest)
+
+          gradle_path = os.path.join(work, "android/app/build.gradle")
+          with open(gradle_path, "r", encoding="utf-8") as f:
+              gradle = f.read()
+          gradle = re.sub(r"versionCode\s+\d+", f"versionCode {version_code}", gradle)
+          gradle = re.sub(r'versionName\s+"[^"]+"', f'versionName "1.0.{version_code}"', gradle)
+          with open(gradle_path, "w", encoding="utf-8") as f:
+              f.write(gradle)
+
+          bg_path = os.path.join(work, "android/app/src/main/res/values/ic_launcher_background.xml")
+          if os.path.exists(bg_path):
+              with open(bg_path, "w", encoding="utf-8") as f:
+                  f.write('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#0D132B</color>\n</resources>\n')
+
+          src = Image.open(icon_path).convert("RGBA")
+          densities = {
+              "mipmap-mdpi": (48, 108),
+              "mipmap-hdpi": (72, 162),
+              "mipmap-xhdpi": (96, 216),
+              "mipmap-xxhdpi": (144, 324),
+              "mipmap-xxxhdpi": (192, 432),
+          }
+          res_dir = os.path.join(work, "android/app/src/main/res")
+          for folder, (size, fg_size) in densities.items():
+              out_dir = os.path.join(res_dir, folder)
+              os.makedirs(out_dir, exist_ok=True)
+              icon = src.resize((size, size), Image.Resampling.LANCZOS)
+              icon.save(os.path.join(out_dir, "ic_launcher.png"))
+
+              mask = Image.new("L", (size, size), 0)
+              ImageDraw.Draw(mask).ellipse((0, 0, size - 1, size - 1), fill=255)
+              round_icon = Image.new("RGBA", (size, size), (13, 19, 43, 255))
+              round_icon.paste(icon, (0, 0), mask)
+              round_icon.save(os.path.join(out_dir, "ic_launcher_round.png"))
+
+              fg = Image.new("RGBA", (fg_size, fg_size), (0, 0, 0, 0))
+              inner = int(fg_size * 0.66)
+              resized = src.resize((inner, inner), Image.Resampling.LANCZOS)
+              offset = (fg_size - inner) // 2
+              fg.paste(resized, (offset, offset), resized)
+              fg.save(os.path.join(out_dir, "ic_launcher_foreground.png"))
+          PY
+
+          cd "$WORK/android"
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+          cp "$WORK/android/app/build/outputs/apk/debug/app-debug.apk" "$GITHUB_WORKSPACE/dist-apks/${APK_NAME}"
+          ls -lh "$GITHUB_WORKSPACE/dist-apks/${APK_NAME}"
+
+      - name: Upload ${{ matrix.apk_name }} artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-${{ matrix.key }}
+          path: dist-apks/${{ matrix.apk_name }}
+          retention-days: 30
+
+  publish-release:
+    needs: build-apks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download built APKs
+        uses: actions/download-artifact@v4
+        with:
+          path: release-apks
+          merge-multiple: true
+
+      - name: List APKs
+        run: ls -lh release-apks
+
+      - name: Publish APKs to GitHub Release (android-latest)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-latest
+          name: "Carto Android APKs (Latest)"
+          body: |
+            تطبيقات أندرويد المباشرة لمنصة كارتو (تتحدث تلقائياً مع السيرفر الحي بدون الحاجة لإعادة التثبيت):
+            - `carto-customer.apk` — تطبيق العملاء
+            - `carto-delivery.apk` — تطبيق كابتن التوصيل
+            - `carto-admin.apk` — تطبيق الإدارة
+          make_latest: "true"
+          prerelease: false
+          files: |
+            release-apks/carto-customer.apk
+            release-apks/carto-delivery.apk
+            release-apks/carto-admin.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

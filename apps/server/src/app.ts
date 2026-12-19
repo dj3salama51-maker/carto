@@ -205,6 +205,38 @@ export function createApp(options?: CreateAppOptions) {
   app.use('/api', createAIRouter(aiService));
   app.use('/api', createAdminRouter(db, aiService, io, geoService, events, snapshotManager));
 
+  // Direct Android APK downloads (built by GitHub Actions -> Release tag: android-latest)
+  const APK_RELEASE_BASE =
+    process.env.APK_RELEASE_BASE_URL ||
+    'https://github.com/dj3salama51-maker/carto/releases/download/android-latest';
+  const APK_FILE_MAP: Record<string, string> = {
+    customer: 'carto-customer.apk',
+    delivery: 'carto-delivery.apk',
+    admin: 'carto-admin.apk',
+  };
+
+  app.get('/api/download/android/info', (_req, res) => {
+    res.json({
+      releaseBase: APK_RELEASE_BASE,
+      apps: {
+        customer: `${APK_RELEASE_BASE}/${APK_FILE_MAP.customer}`,
+        delivery: `${APK_RELEASE_BASE}/${APK_FILE_MAP.delivery}`,
+        admin: `${APK_RELEASE_BASE}/${APK_FILE_MAP.admin}`,
+      },
+    });
+  });
+
+  app.get('/api/download/android/:app', (req, res) => {
+    const key = String(req.params.app || '').toLowerCase();
+    const filename = APK_FILE_MAP[key];
+    if (!filename) {
+      res.status(404).json({ error: 'Unknown app target. Use customer, delivery, or admin.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-cache');
+    res.redirect(302, `${APK_RELEASE_BASE}/${filename}`);
+  });
+
   // Ensure unknown API endpoints always return JSON 404 rather than SPA HTML
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API route not found' });

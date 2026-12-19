@@ -5,7 +5,6 @@ import {
   CheckCircle2,
   Copy,
   Download,
-  MoreVertical,
   Share,
   Smartphone,
   X,
@@ -63,10 +62,15 @@ if (typeof window !== 'undefined') {
   });
 }
 
+const APK_URL = '/api/download/android/delivery';
+const APK_FILENAME = 'carto-delivery.apk';
+
 function isRunningStandalone(): boolean {
   if (typeof window === 'undefined') return false;
   const nav = window.navigator as Navigator & { standalone?: boolean };
+  const cap = (window as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
   return (
+    Boolean(cap?.isNativePlatform?.()) ||
     window.matchMedia('(display-mode: standalone)').matches ||
     nav.standalone === true
   );
@@ -92,8 +96,10 @@ export function InstallAppButton({
   const [hasPrompt, setHasPrompt] = useState<boolean>(() => Boolean(getDeferredPrompt()));
   const [installed, setInstalled] = useState<boolean>(() => isRunningStandalone());
   const [inApp] = useState<boolean>(() => isInAppBrowser());
+  const [apkStarted, setApkStarted] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [platform] = useState<'ios' | 'android' | 'desktop'>(() => detectPlatform());
   const [guideOs, setGuideOs] = useState<'android' | 'ios' | 'desktop'>(() =>
     detectPlatform()
   );
@@ -126,23 +132,46 @@ export function InstallAppButton({
     );
   }
 
-  const handleInstallClick = async () => {
+  const triggerApkDownload = () => {
+    const a = document.createElement('a');
+    a.href = APK_URL;
+    a.download = APK_FILENAME;
+    a.rel = 'noopener';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setApkStarted(true);
+  };
+
+  const handlePwaPrompt = async () => {
     const deferred = getDeferredPrompt();
-    if (deferred) {
-      try {
-        await deferred.prompt();
-        const choice = await deferred.userChoice;
-        clearDeferredPrompt();
-        notifyListeners();
-        if (choice.outcome === 'accepted') {
-          setInstalled(true);
-          return;
-        }
-      } catch {
-        // Fallback to manual guide modal
+    if (!deferred) return false;
+    try {
+      await deferred.prompt();
+      const choice = await deferred.userChoice;
+      clearDeferredPrompt();
+      notifyListeners();
+      if (choice.outcome === 'accepted') {
+        setInstalled(true);
+        return true;
       }
+    } catch {
+      // Fallback to modal
     }
-    setModalOpen(true);
+    return false;
+  };
+
+  const handleInstallClick = async () => {
+    if (platform === 'android') {
+      triggerApkDownload();
+      setGuideOs('android');
+      setModalOpen(true);
+      return;
+    }
+    const accepted = await handlePwaPrompt();
+    if (!accepted) {
+      setModalOpen(true);
+    }
   };
 
   const handleCopyUrl = async () => {
@@ -176,10 +205,10 @@ export function InstallAppButton({
         >
           <Smartphone className="w-4 h-4" />
           <span>
-            {hasPrompt
+            {platform === 'android'
               ? lang === 'ar'
-                ? 'تثبيت تطبيق الكابتن على الموبايل الآن'
-                : 'Install Driver App on Mobile Now'
+                ? 'تحميل تطبيق الكابتن للأندرويد (APK مباشر)'
+                : 'Download Driver Android APK'
               : lang === 'ar'
               ? 'تنزيل تطبيق الكابتن للموبايل (Android / iPhone)'
               : 'Download Driver Mobile App'}
@@ -195,10 +224,10 @@ export function InstallAppButton({
               ? 'تنزيل تطبيق الكابتن للموبايل'
               : 'Install Driver App'
           }
-          className="px-2.5 sm:px-3 py-2 rounded-xl bg-violet-600/25 hover:bg-violet-600/35 text-violet-200 border border-violet-400/40 text-xs font-extrabold flex items-center gap-1.5 transition shrink-0"
+          className="px-2.5 sm:px-3 py-2 rounded-xl bg-violet-600/25 hover:bg-violet-600/35 text-violet-200 border border-violet-400/40 text-[11px] sm:text-xs font-extrabold flex items-center gap-1.5 transition shrink-0"
         >
-          <Smartphone className="w-4 h-4 shrink-0" />
-          <span className="hidden sm:inline">
+          <Download className="w-3.5 h-3.5 shrink-0" />
+          <span>
             {lang === 'ar' ? 'تنزيل التطبيق' : 'Get App'}
           </span>
         </button>
@@ -256,14 +285,39 @@ export function InstallAppButton({
                 </div>
               )}
 
+              {apkStarted && (
+                <div className="rounded-2xl bg-emerald-500/15 border border-emerald-400/40 p-3 text-xs text-emerald-200 font-bold flex items-start gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                  <span>
+                    {lang === 'ar'
+                      ? 'بدأ تنزيل ملف تطبيق الكابتن (carto-delivery.apk) مباشرة على هاتفك! بعد انتهاء التحميل اضغط عليه لبدء التثبيت.'
+                      : 'Direct APK download started (carto-delivery.apk)! Tap the file when done to install.'}
+                  </span>
+                </div>
+              )}
+
+              <a
+                href={APK_URL}
+                download={APK_FILENAME}
+                onClick={() => setApkStarted(true)}
+                className="w-full py-3.5 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg transition"
+              >
+                <Download className="w-4 h-4" />
+                {lang === 'ar'
+                  ? 'تنزيل تطبيق الكابتن للأندرويد (APK)'
+                  : 'Download Driver APK Directly'}
+              </a>
+
               {hasPrompt && (
                 <button
                   type="button"
-                  onClick={handleInstallClick}
-                  className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg"
+                  onClick={handlePwaPrompt}
+                  className="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-emerald-500/30 font-extrabold text-xs flex items-center justify-center gap-2"
                 >
-                  <Download className="w-4 h-4" />
-                  {lang === 'ar' ? 'تثبيت فوري بضغطة واحدة' : 'Install in One Tap'}
+                  <Smartphone className="w-4 h-4" />
+                  {lang === 'ar'
+                    ? 'أو تثبيت سريع عبر المتصفح (بدون ملف APK)'
+                    : 'Or quick-install via browser (PWA)'}
                 </button>
               )}
 
@@ -298,18 +352,18 @@ export function InstallAppButton({
                     </span>
                     <span>
                       {lang === 'ar'
-                        ? 'افتح رابط الكابتن في متصفح Google Chrome على الأندرويد.'
-                        : 'Open the Driver URL in Google Chrome on Android.'}
+                        ? 'اضغط زر "تنزيل تطبيق الكابتن للأندرويد (APK)" بالأعلى وسيبدأ التحميل مباشرة.'
+                        : 'Tap "Download Driver APK Directly" above to start downloading immediately.'}
                     </span>
                   </li>
                   <li className="flex items-start gap-2">
                     <span className="w-5 h-5 rounded-full bg-emerald-500 text-slate-950 flex items-center justify-center font-extrabold shrink-0">
                       2
                     </span>
-                    <span className="flex flex-wrap items-center gap-1">
-                      {lang === 'ar' ? 'اضغط قائمة المتصفح' : 'Tap the menu icon'}
-                      <MoreVertical className="w-4 h-4 text-emerald-400 inline" />
-                      {lang === 'ar' ? 'في الأعلى.' : 'at the top corner.'}
+                    <span>
+                      {lang === 'ar'
+                        ? 'افتح ملف carto-delivery.apk بعد اكتمال التحميل من الإشعارات أو مدير الملفات.'
+                        : 'Open carto-delivery.apk from notifications or your Downloads folder.'}
                     </span>
                   </li>
                   <li className="flex items-start gap-2">
@@ -318,8 +372,8 @@ export function InstallAppButton({
                     </span>
                     <span>
                       {lang === 'ar'
-                        ? 'اختر "تثبيت التطبيق" (Install app) أو "إضافة إلى الشاشة الرئيسية".'
-                        : 'Tap "Install app" or "Add to Home screen".'}
+                        ? 'اضغط "تثبيت" (Install) — وإذا ظهرت رسالة Play Protect اضغط "تثبيت على أي حال".'
+                        : 'Tap "Install" (allow unknown apps / Play Protect prompt if shown).'}
                     </span>
                   </li>
                 </ol>
