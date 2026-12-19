@@ -4,22 +4,76 @@ import {
   type Coordinates,
   type DeliveryPriceEstimate,
   type DeliveryPricingRules,
+  type GoogleRoutingStatus,
 } from '@carto/shared';
 import type { CartoDb } from '../../core/db/database.js';
 import type { RoutingService } from '../geo/routing.service.js';
 import type { ZonesService } from '../zones/zones.service.js';
 
 const PRICING_RULES_KEY = 'delivery_pricing_rules';
+const GOOGLE_MAPS_KEY_SETTING = 'google_maps_api_key';
+
+function maskSecretKey(raw: string): string {
+  if (!raw) return '';
+  if (raw.length <= 8) return '••••••••';
+  return `${raw.slice(0, 6)}••••${raw.slice(-4)}`;
+}
 
 /**
- * Manages Admin-configurable delivery pricing rules and real-route price estimates.
+ * Manages Admin-configurable delivery pricing rules, Google Maps key, and real-route price estimates.
  */
 export class PricingService {
   constructor(
     private readonly db: CartoDb,
     private readonly routingService: RoutingService,
     private readonly zonesService?: ZonesService
-  ) {}
+  ) {
+    this.routingService.setGoogleApiKeyProvider(() => this.getGoogleMapsApiKey());
+  }
+
+  getGoogleMapsApiKey(): string {
+    const row = this.db
+      .prepare('SELECT value FROM system_settings WHERE key = ?')
+      .get(GOOGLE_MAPS_KEY_SETTING) as { value: string } | undefined;
+    const saved = row?.value?.trim() ?? '';
+    if (saved) return saved;
+    return (process.env.GOOGLE_MAPS_API_KEY ?? '').trim();
+  }
+
+  getGoogleRoutingStatus(): GoogleRoutingStatus {
+    const row = this.db
+      .prepare('SELECT value, updated_at FROM system_settings WHERE key = ?')
+      .get(GOOGLE_MAPS_KEY_SETTING) as
+      | { value: string; updated_at: string }
+      | undefined;
+    const effectiveKey =
+      row?.value?.trim() || (process.env.GOOGLE_MAPS_API_KEY ?? '').trim();
+    return {
+      enabled: Boolean(effectiveKey),
+      maskedKey: maskSecretKey(effectiveKey),
+      updatedAt: row?.updated_at ?? null,
+    };
+  }
+
+  setGoogleMapsApiKey(apiKey: string): GoogleRoutingStatus {
+    const clean = apiKey.trim();
+    const now = new Date().toISOString();
+    if (!clean) {
+      this.db
+        .prepare('DELETE FROM system_settings WHERE key = ?')
+        .run(GOOGLE_MAPS_KEY_SETTING);
+    } else {
+      this.db
+        .prepare(`
+          INSERT INTO system_settings (key, value, updated_at)
+          VALUES (?, ?, ?)
+          ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+        `)
+        .run(GOOGLE_MAPS_KEY_SETTING, clean, now);
+    }
+    this.routingService.clearCache();
+    return this.getGoogleRoutingStatus();
+  }
 
   getRules(): DeliveryPricingRules {
     const row = this.db

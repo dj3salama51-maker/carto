@@ -33,7 +33,7 @@ import {
 import { createApp } from '../app.js';
 import { config } from '../core/config.js';
 import { LocalSmartAIProvider } from '../modules/ai/local.provider.js';
-import { RoutingService } from '../modules/geo/routing.service.js';
+import { decodeEncodedPolyline, RoutingService } from '../modules/geo/routing.service.js';
 
 describe('Carto Core Geo & Scoring', () => {
   it('computes realistic haversine distance and scores closer driver higher', () => {
@@ -1926,6 +1926,47 @@ describe('Carto Production Readiness & Multi-API AI Pool', () => {
     );
     assert.equal(fallbackRoute.source, 'fallback_road');
     assert.ok(fallbackRoute.distanceKm > fallbackRoute.straightLineKm);
+
+    // Google Routes API v2 traffic-aware fastest alternative selection & encoded polyline decoding
+    const googleMockFetch: typeof fetch = async (url) => {
+      assert.ok(String(url).includes('routes.googleapis.com/directions/v2:computeRoutes'));
+      return new Response(
+        JSON.stringify({
+          routes: [
+            {
+              distanceMeters: 7000,
+              duration: '1400s',
+              description: 'Congested City Street',
+              polyline: { encodedPolyline: '_p~iF~ps|U_ulLnnqC_mqNvxq`@' },
+            },
+            {
+              distanceMeters: 7400,
+              duration: '600s',
+              description: 'Ring Road Express',
+              polyline: { encodedPolyline: '_p~iF~ps|U_ulLnnqC_mqNvxq`@' },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+
+    const googleRouting = new RoutingService({
+      enableExternal: true,
+      fetchFn: googleMockFetch,
+      getGoogleApiKey: () => 'AIzaTestFakeKey12345',
+    });
+    const gRoute = await googleRouting.getDrivingRoute(
+      { lat: 30.0444, lng: 31.2357 },
+      { lat: 30.095, lng: 31.295 }
+    );
+    assert.equal(gRoute.source, 'google_routes');
+    assert.equal(gRoute.distanceKm, 7.4);
+    assert.equal(gRoute.durationMinutes, 10);
+    assert.equal(gRoute.alternativeCount, 2);
+    assert.ok(gRoute.routeLabel?.includes('Ring Road Express'));
+    assert.equal(gRoute.geometry?.length, 3);
+    assert.equal(decodeEncodedPolyline('_p~iF~ps|U_ulLnnqC_mqNvxq`@').length, 3);
   });
 
   it('supports Admin pricing rules, road-distance fee estimation, driver ledger & weekly/monthly settlements', async () => {
@@ -1962,6 +2003,41 @@ describe('Carto Production Readiness & Multi-API AI Pool', () => {
     const rulesJson = (await updateRulesRes.json()) as { rules: DeliveryPricingRules };
     assert.equal(rulesJson.rules.baseFeeEgp, 20);
     assert.equal(rulesJson.rules.driverSharePct, 80);
+
+    // 1b. Configure & clear Google Routes key + call live /api/geo/route
+    const setGKeyRes = await fetch(`${baseUrl}/api/admin/pricing/google-key`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${freshAdminToken}`,
+      },
+      body: JSON.stringify({ apiKey: 'AIzaTestMockKey98765' }),
+    });
+    assert.equal(setGKeyRes.status, 200);
+    const setGKeyJson = (await setGKeyRes.json()) as {
+      googleRouting: { enabled: boolean; maskedKey: string };
+    };
+    assert.equal(setGKeyJson.googleRouting.enabled, true);
+    assert.ok(setGKeyJson.googleRouting.maskedKey.startsWith('AIzaTe'));
+
+    await fetch(`${baseUrl}/api/admin/pricing/google-key`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${freshAdminToken}`,
+      },
+      body: JSON.stringify({ apiKey: '' }),
+    });
+
+    const geoRouteRes = await fetch(
+      `${baseUrl}/api/geo/route?fromLat=30.0444&fromLng=31.2357&toLat=30.061&toLng=31.258`
+    );
+    assert.equal(geoRouteRes.status, 200);
+    const geoRouteJson = (await geoRouteRes.json()) as {
+      route: { distanceKm: number; geometry?: Array<[number, number]> };
+    };
+    assert.ok(geoRouteJson.route.distanceKm > 0);
+    assert.ok((geoRouteJson.route.geometry?.length ?? 0) >= 2);
 
     // 2. Estimate delivery price via road route engine
     const storesJson = (await (await fetch(`${baseUrl}/api/stores`)).json()) as {

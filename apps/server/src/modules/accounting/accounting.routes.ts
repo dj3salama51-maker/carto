@@ -45,6 +45,7 @@ export function createAccountingRouter(
     (_req, res) => {
       res.json({
         rules: pricingService.getRules(),
+        googleRouting: pricingService.getGoogleRoutingStatus(),
         driverSummaries: accountingService.getDriverAccountsSummary(),
         recentTransactions: accountingService.listTransactions({ limit: 150 }),
         settlements: accountingService.listSettlements({ limit: 100 }),

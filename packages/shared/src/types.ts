@@ -275,7 +275,7 @@ export interface Order {
   etaMinutes: number;
   routeDistanceKm?: number;
   routeDurationMinutes?: number;
-  routeSource?: 'osrm' | 'fallback_road';
+  routeSource?: RouteSource;
   routeGeometry?: Array<[number, number]>;
   pricingBreakdown?: OrderPricingBreakdown | null;
   createdAt: string;
@@ -579,11 +579,21 @@ export interface DeliveryPricingRules {
   updatedAt?: string;
 }
 
+export type RouteSource = 'google_routes' | 'osrm' | 'fallback_road';
+
+export interface GoogleRoutingStatus {
+  enabled: boolean;
+  maskedKey: string;
+  updatedAt?: string | null;
+}
+
 export interface RouteDistanceResult {
   distanceKm: number;
   durationMinutes: number;
   straightLineKm: number;
-  source: 'osrm' | 'fallback_road';
+  source: RouteSource;
+  routeLabel?: string;
+  alternativeCount?: number;
   geometry?: Array<[number, number]>;
 }
 
@@ -591,7 +601,7 @@ export interface OrderPricingBreakdown {
   routeDistanceKm: number;
   routeDurationMinutes: number;
   straightLineKm: number;
-  routeSource: 'osrm' | 'fallback_road';
+  routeSource: RouteSource;
   baseFeeEgp: number;
   includedBaseKm: number;
   extraKm: number;

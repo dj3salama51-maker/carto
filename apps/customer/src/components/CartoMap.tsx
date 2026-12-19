@@ -11,10 +11,19 @@ export interface MapMarker {
   pulse?: boolean;
 }
 
+export interface MapPolylineSegment {
+  coords: Array<[number, number]>;
+  color?: string;
+  dashArray?: string;
+  weight?: number;
+  opacity?: number;
+}
+
 interface CartoMapProps {
   center: { lat: number; lng: number };
   markers: MapMarker[];
   polyline?: Array<[number, number]>;
+  polylines?: MapPolylineSegment[];
   onSelectPoint?: (lat: number, lng: number) => void;
   pickerMode?: boolean;
   onCenterChange?: (lat: number, lng: number) => void;
@@ -25,6 +34,7 @@ export function CartoMap({
   center,
   markers,
   polyline,
+  polylines,
   onSelectPoint,
   pickerMode = false,
   onCenterChange,
@@ -34,6 +44,7 @@ export function CartoMap({
   const mapRef = useRef<L.Map | null>(null);
   const layerRef = useRef<L.LayerGroup | null>(null);
   const lastProgrammaticCenter = useRef<{ lat: number; lng: number }>(center);
+  const lastFitSignatureRef = useRef<string>('');
   const suppressMoveEnd = useRef(false);
 
   useEffect(() => {
@@ -139,7 +150,18 @@ export function CartoMap({
         .addTo(group);
     }
 
-    if (polyline && polyline.length >= 2) {
+    if (polylines && polylines.length > 0) {
+      for (const seg of polylines) {
+        if (seg.coords.length >= 2) {
+          L.polyline(seg.coords, {
+            color: seg.color ?? '#0F766E',
+            weight: seg.weight ?? 4,
+            dashArray: seg.dashArray,
+            opacity: seg.opacity ?? 0.92,
+          }).addTo(group);
+        }
+      }
+    } else if (polyline && polyline.length >= 2) {
       L.polyline(polyline, {
         color: '#0F766E',
         weight: 4,
@@ -148,14 +170,19 @@ export function CartoMap({
     }
 
     if (!pickerMode) {
+      const signature = markers.map((m) => m.id).sort().join(',');
       if (markers.length > 1) {
-        const bounds = L.latLngBounds(markers.map((m) => [m.lat, m.lng]));
-        map.fitBounds(bounds, { padding: [42, 42], maxZoom: 15 });
+        if (lastFitSignatureRef.current !== signature) {
+          lastFitSignatureRef.current = signature;
+          const bounds = L.latLngBounds(markers.map((m) => [m.lat, m.lng]));
+          map.fitBounds(bounds, { padding: [42, 42], maxZoom: 15 });
+        }
       } else {
+        lastFitSignatureRef.current = signature;
         map.setView([center.lat, center.lng], map.getZoom());
       }
     }
-  }, [center.lat, center.lng, markers, polyline, pickerMode]);
+  }, [center.lat, center.lng, markers, polyline, polylines, pickerMode]);
 
   return (
     <div className={`relative w-full rounded-2xl overflow-hidden border border-slate-200 shadow-inner ${heightClass}`}>

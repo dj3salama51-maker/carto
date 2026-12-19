@@ -178,7 +178,7 @@ export function createApp(options?: CreateAppOptions) {
   app.use('/api', createAccountingRouter(accountingService, pricingService));
   app.use('/api', createPreferencesRouter(db, preferencesService));
   app.use('/api', createPromosRouter(promosService));
-  app.use('/api', createGeoRouter(geoService));
+  app.use('/api', createGeoRouter(geoService, routingService, pricingService));
   app.use('/api', createZonesRouter(zonesService));
   app.use('/api', createNotificationsRouter(notificationsService));
   app.use(

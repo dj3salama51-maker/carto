@@ -16,6 +16,7 @@ import {
   type OrderReview,
   type OrderStatus,
   type OrderTimelineEvent,
+  type RouteSource,
   type UserRole,
   type VehicleType,
 } from '@carto/shared';
@@ -82,7 +83,7 @@ interface OrderJoinedRow {
   eta_minutes: number;
   route_distance_km?: number | null;
   route_duration_minutes?: number | null;
-  route_source?: 'osrm' | 'fallback_road' | null;
+  route_source?: RouteSource | null;
   route_geometry_json?: string | null;
   pricing_breakdown_json?: string | null;
   created_at: string;
@@ -401,7 +402,7 @@ export class OrdersService {
 
     let tripDistanceKm = haversineDistanceKm(storeLoc, customerLoc);
     let routeDurationMinutes = Math.max(2, Math.round((tripDistanceKm / 26) * 60));
-    let routeSource: 'osrm' | 'fallback_road' = 'fallback_road';
+    let routeSource: RouteSource = 'fallback_road';
     let routeGeometry: Array<[number, number]> | undefined;
     let surgeMultiplier = detectedZone?.surgeMultiplier ?? 1;
     let deliveryFee: number;
@@ -680,6 +681,18 @@ export class OrdersService {
         )
         .run(nextStatus, JSON.stringify(nextTimeline), now, orderId);
       this.geoService.updateDriverDuty(driverId, { isAvailable: false });
+
+      const acceptedDriver = this.geoService.getDriverProfile(driverId);
+      if (acceptedDriver) {
+        this.events.emit('driver:location', {
+          driverId,
+          lat: acceptedDriver.lat,
+          lng: acceptedDriver.lng,
+          heading: acceptedDriver.heading,
+          speedKmh: acceptedDriver.speedKmh,
+          updatedAt: now,
+        });
+      }
 
       const updated = this.getOrderById(orderId)!;
       this.events.emit('order:updated', { order: updated });

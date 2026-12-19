@@ -23,6 +23,7 @@ import {
   type DriverLedgerTransaction,
   type DriverSettlement,
   type DriverSettlementPreview,
+  type GoogleRoutingStatus,
   type LanguageCode,
   type SettlementCycle,
   type SettlementPaymentMethod,
@@ -97,6 +98,12 @@ export function AccountingPricingPanel({
 
   const [rulesForm, setRulesForm] = useState<DeliveryPricingRules>(DEFAULT_PRICING_RULES);
   const [savingRules, setSavingRules] = useState(false);
+  const [googleRouting, setGoogleRouting] = useState<GoogleRoutingStatus>({
+    enabled: false,
+    maskedKey: '',
+  });
+  const [googleKeyInput, setGoogleKeyInput] = useState('');
+  const [savingGoogleKey, setSavingGoogleKey] = useState(false);
 
   const [driverSummaries, setDriverSummaries] = useState<DriverAccountSummary[]>([]);
   const [transactions, setTransactions] = useState<DriverLedgerTransaction[]>([]);
@@ -156,11 +163,13 @@ export function AccountingPricingPanel({
     try {
       const res = await apiRequest<{
         rules: DeliveryPricingRules;
+        googleRouting?: GoogleRoutingStatus;
         driverSummaries: DriverAccountSummary[];
         recentTransactions: DriverLedgerTransaction[];
         settlements: DriverSettlement[];
       }>('/api/admin/accounting/overview', {}, token);
       setRulesForm(res.rules);
+      if (res.googleRouting) setGoogleRouting(res.googleRouting);
       setDriverSummaries(res.driverSummaries);
       setTransactions(res.recentTransactions);
       setSettlements(res.settlements);
@@ -209,6 +218,32 @@ export function AccountingPricingPanel({
       onNotify((err as Error).message);
     } finally {
       setSavingRules(false);
+    }
+  };
+
+  const handleSaveGoogleKey = async (apiKeyValue: string) => {
+    setSavingGoogleKey(true);
+    try {
+      const res = await apiRequest<{ googleRouting: GoogleRoutingStatus }>(
+        '/api/admin/pricing/google-key',
+        { method: 'PUT', body: JSON.stringify({ apiKey: apiKeyValue }) },
+        token
+      );
+      setGoogleRouting(res.googleRouting);
+      setGoogleKeyInput('');
+      onNotify(
+        res.googleRouting.enabled
+          ? lang === 'ar'
+            ? 'تم تفعيل محرك مسارات جوجل (Google Routes Traffic-Aware) بنجاح!'
+            : 'Google Routes API enabled!'
+          : lang === 'ar'
+          ? 'تم مسح مفتاح Google — يعمل الآن على OSRM أسرع مسار'
+          : 'Google key cleared — using OSRM fastest routing'
+      );
+    } catch (err) {
+      onNotify((err as Error).message);
+    } finally {
+      setSavingGoogleKey(false);
     }
   };
 
@@ -664,8 +699,64 @@ export function AccountingPricingPanel({
             </button>
           </form>
 
-          {/* Live Road Route Simulator */}
-          <div className="lg:col-span-6 bg-white rounded-3xl border border-slate-200 p-5 shadow-sm space-y-4">
+          {/* Live Road Route Simulator + Google Routes Key Config */}
+          <div className="lg:col-span-6 space-y-4">
+            <div className="bg-white rounded-3xl border border-slate-200 p-5 shadow-sm space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-extrabold text-slate-900">
+                  🗺️{' '}
+                  {lang === 'ar'
+                    ? 'محرك Google Maps للمسارات الأفضل والأسرع'
+                    : 'Google Routes API (Traffic-Aware Fastest)'}
+                </div>
+                <span
+                  className={`px-2.5 py-1 rounded-full text-[10px] font-extrabold ${
+                    googleRouting.enabled
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : 'bg-amber-100 text-amber-800'
+                  }`}
+                >
+                  {googleRouting.enabled
+                    ? `Google Traffic-Aware (${googleRouting.maskedKey}) ✅`
+                    : lang === 'ar'
+                    ? 'OSRM بديل (أضف مفتاح Google Routes)'
+                    : 'OSRM Fallback (Add Google Key)'}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <input
+                  type="password"
+                  value={googleKeyInput}
+                  onChange={(e) => setGoogleKeyInput(e.target.value)}
+                  placeholder={
+                    lang === 'ar'
+                      ? 'الصق Google Maps API Key (Routes API)'
+                      : 'Paste Google Maps Routes API Key (AIza...)'
+                  }
+                  className="flex-1 min-w-[200px] px-3 py-2 rounded-xl border border-slate-200 text-xs font-mono"
+                />
+                <button
+                  type="button"
+                  disabled={savingGoogleKey || !googleKeyInput.trim()}
+                  onClick={() => handleSaveGoogleKey(googleKeyInput)}
+                  className="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-extrabold disabled:opacity-40"
+                >
+                  {lang === 'ar' ? 'تفعيل جوجل' : 'Save Google Key'}
+                </button>
+                {googleRouting.enabled && (
+                  <button
+                    type="button"
+                    disabled={savingGoogleKey}
+                    onClick={() => handleSaveGoogleKey('')}
+                    className="px-3 py-2 rounded-xl bg-rose-50 text-rose-700 text-xs font-bold border border-rose-200"
+                  >
+                    {lang === 'ar' ? 'إلغاء' : 'Clear'}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="bg-white rounded-3xl border border-slate-200 p-5 shadow-sm space-y-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 font-extrabold text-sm text-slate-900">
                 <Route className="w-4 h-4 text-teal-600" />
@@ -746,9 +837,14 @@ export function AccountingPricingPanel({
                     {lang === 'ar' ? 'دقيقة' : 'min'})
                   </span>
                   <span className="px-2 py-0.5 rounded-lg bg-white/10 text-[10px]">
-                    {simEstimate.route.source === 'osrm'
-                      ? 'OSRM Live Road Network'
+                    {simEstimate.route.source === 'google_routes'
+                      ? 'Google Traffic-Aware Fastest'
+                      : simEstimate.route.source === 'osrm'
+                      ? 'OSRM Fastest Road'
                       : 'Road Estimate Fallback'}{' '}
+                    {simEstimate.route.alternativeCount
+                      ? `(${simEstimate.route.alternativeCount} routes) `
+                      : ''}
                     • {lang === 'ar' ? 'خط مستقيم:' : 'Direct:'}{' '}
                     {simEstimate.route.straightLineKm} km
                   </span>
@@ -781,6 +877,7 @@ export function AccountingPricingPanel({
                 </div>
               </div>
             )}
+          </div>
           </div>
         </div>
       )}

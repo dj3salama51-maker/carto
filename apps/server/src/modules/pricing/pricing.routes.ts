@@ -26,6 +26,10 @@ const estimateSchema = z.object({
   includeGeometry: z.boolean().default(true),
 });
 
+const googleKeySchema = z.object({
+  apiKey: z.string().max(200),
+});
+
 export function createPricingRouter(
   db: CartoDb,
   pricingService: PricingService
@@ -33,8 +37,35 @@ export function createPricingRouter(
   const router = Router();
 
   router.get('/pricing/rules', (_req, res) => {
-    res.json({ rules: pricingService.getRules() });
+    res.json({
+      rules: pricingService.getRules(),
+      googleRouting: pricingService.getGoogleRoutingStatus(),
+    });
   });
+
+  router.get(
+    '/admin/pricing/google-key',
+    requireAuth,
+    requireRole('admin'),
+    (_req, res) => {
+      res.json({ googleRouting: pricingService.getGoogleRoutingStatus() });
+    }
+  );
+
+  router.put(
+    '/admin/pricing/google-key',
+    requireAuth,
+    requireRole('admin'),
+    (req, res) => {
+      const parsed = googleKeySchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid Google Maps API key payload' });
+        return;
+      }
+      const googleRouting = pricingService.setGoogleMapsApiKey(parsed.data.apiKey);
+      res.json({ googleRouting });
+    }
+  );
 
   router.put(
     '/admin/pricing/rules',

@@ -38,11 +38,12 @@ import {
   type Order,
   type OrderMessage,
   type OrderStatus,
+  type RouteDistanceResult,
   type UserProfile,
   type VehicleType,
 } from '@carto/shared';
 import { apiRequest } from './api';
-import { CartoMap, type MapMarker } from './components/CartoMap';
+import { CartoMap, type MapMarker, type MapPolylineSegment } from './components/CartoMap';
 import { InstallAppButton } from './components/InstallAppButton';
 
 const SOCKET_URL = import.meta.env.VITE_API_URL ?? '';
@@ -91,11 +92,17 @@ export default function App() {
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [unreadNotifs, setUnreadNotifs] = useState(0);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [activeLegRoute, setActiveLegRoute] = useState<RouteDistanceResult | null>(null);
+  const [storeToCustRoute, setStoreToCustRoute] = useState<RouteDistanceResult | null>(null);
 
   const watchIdRef = useRef<number | null>(null);
   const socketRef = useRef<Socket | null>(null);
   const driverRef = useRef<DriverProfile | null>(null);
+  const activeLegRouteRef = useRef<RouteDistanceResult | null>(null);
+  const lastRouteKeyRef = useRef<string>('');
   const lastLiveSentRef = useRef<{ lat: number; lng: number; ts: number } | null>(null);
+
+  activeLegRouteRef.current = activeLegRoute;
 
   useEffect(() => {
     driverRef.current = driver;
@@ -379,7 +386,91 @@ export default function App() {
     };
   }, [token, driver?.userId, driver?.isOnline, manualOverride, updateGpsOnServer]);
 
-  // Smooth Auto-Drive Simulator loop when enabled during active delivery
+  // Fetch actual road route (Google Routes / OSRM fastest) for active trip leg & next leg
+  const focusOrderForEffect = activeOrder ?? incomingOrder;
+  useEffect(() => {
+    if (!token || !driver || !focusOrderForEffect) {
+      setActiveLegRoute(null);
+      setStoreToCustRoute(null);
+      lastRouteKeyRef.current = '';
+      return;
+    }
+
+    const goingToStore = ['assigned', 'accepted', 'preparing'].includes(
+      focusOrderForEffect.status
+    );
+    const toLat = goingToStore
+      ? focusOrderForEffect.storeLat ?? focusOrderForEffect.deliveryLat
+      : focusOrderForEffect.deliveryLat;
+    const toLng = goingToStore
+      ? focusOrderForEffect.storeLng ?? focusOrderForEffect.deliveryLng
+      : focusOrderForEffect.deliveryLng;
+
+    const reqKey = `${focusOrderForEffect.id}:${goingToStore ? 'store' : 'cust'}:${driver.lat.toFixed(3)},${driver.lng.toFixed(3)}->${toLat.toFixed(4)},${toLng.toFixed(4)}`;
+    if (lastRouteKeyRef.current === reqKey) return;
+    lastRouteKeyRef.current = reqKey;
+
+    let cancelled = false;
+    apiRequest<{ route: RouteDistanceResult }>(
+      `/api/geo/route?fromLat=${driver.lat}&fromLng=${driver.lng}&toLat=${toLat}&toLng=${toLng}`,
+      {},
+      token
+    )
+      .then((res) => {
+        if (!cancelled) setActiveLegRoute(res.route);
+      })
+      .catch(() => {
+        // fallback handled cleanly
+      });
+
+    if (
+      goingToStore &&
+      focusOrderForEffect.storeLat != null &&
+      focusOrderForEffect.storeLng != null
+    ) {
+      if (focusOrderForEffect.routeGeometry && focusOrderForEffect.routeGeometry.length >= 2) {
+        setStoreToCustRoute({
+          distanceKm: focusOrderForEffect.routeDistanceKm ?? 0,
+          durationMinutes: focusOrderForEffect.routeDurationMinutes ?? 10,
+          straightLineKm: 0,
+          source: focusOrderForEffect.routeSource ?? 'osrm',
+          geometry: focusOrderForEffect.routeGeometry,
+        });
+      } else {
+        apiRequest<{ route: RouteDistanceResult }>(
+          `/api/geo/route?fromLat=${focusOrderForEffect.storeLat}&fromLng=${focusOrderForEffect.storeLng}&toLat=${focusOrderForEffect.deliveryLat}&toLng=${focusOrderForEffect.deliveryLng}`,
+          {},
+          token
+        )
+          .then((res) => {
+            if (!cancelled) setStoreToCustRoute(res.route);
+          })
+          .catch(() => {});
+      }
+    } else {
+      setStoreToCustRoute(null);
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    token,
+    driver?.lat,
+    driver?.lng,
+    focusOrderForEffect?.id,
+    focusOrderForEffect?.status,
+    focusOrderForEffect?.storeLat,
+    focusOrderForEffect?.storeLng,
+    focusOrderForEffect?.deliveryLat,
+    focusOrderForEffect?.deliveryLng,
+    focusOrderForEffect?.routeGeometry,
+    focusOrderForEffect?.routeDistanceKm,
+    focusOrderForEffect?.routeDurationMinutes,
+    focusOrderForEffect?.routeSource,
+  ]);
+
+  // Smooth Auto-Drive Simulator loop following actual road polyline waypoints
   useEffect(() => {
     if (!autoDriving || !activeOrder) {
       return;
@@ -413,13 +504,45 @@ export default function App() {
         return;
       }
 
-      const nextLat = Number(
-        (currentDriver.lat + (targetLat - currentDriver.lat) * 0.28).toFixed(6)
-      );
-      const nextLng = Number(
-        (currentDriver.lng + (targetLng - currentDriver.lng) * 0.28).toFixed(6)
-      );
-      updateGpsOnServer(nextLat, nextLng, 36, 'manual');
+      // Advance along actual road geometry waypoints when available
+      const geom = activeLegRouteRef.current?.geometry;
+      let nextLat: number;
+      let nextLng: number;
+      if (geom && geom.length > 2) {
+        let closestIdx = 0;
+        let minD = Number.POSITIVE_INFINITY;
+        for (let i = 0; i < geom.length; i++) {
+          const d = haversineDistanceKm(
+            { lat: currentDriver.lat, lng: currentDriver.lng },
+            { lat: geom[i][0], lng: geom[i][1] }
+          );
+          if (d < minD) {
+            minD = d;
+            closestIdx = i;
+          }
+        }
+        let targetIdx = Math.min(geom.length - 1, closestIdx + 2);
+        while (
+          targetIdx < geom.length - 1 &&
+          haversineDistanceKm(
+            { lat: currentDriver.lat, lng: currentDriver.lng },
+            { lat: geom[targetIdx][0], lng: geom[targetIdx][1] }
+          ) < 0.05
+        ) {
+          targetIdx++;
+        }
+        nextLat = Number(geom[targetIdx][0].toFixed(6));
+        nextLng = Number(geom[targetIdx][1].toFixed(6));
+      } else {
+        nextLat = Number(
+          (currentDriver.lat + (targetLat - currentDriver.lat) * 0.28).toFixed(6)
+        );
+        nextLng = Number(
+          (currentDriver.lng + (targetLng - currentDriver.lng) * 0.28).toFixed(6)
+        );
+      }
+
+      updateGpsOnServer(nextLat, nextLng, 36, 'live');
     }, 1500);
 
     return () => clearInterval(interval);
@@ -567,7 +690,22 @@ export default function App() {
       );
       if (accept) {
         setOrders((prev) => prev.map((o) => (o.id === orderId ? res.order : o)));
-        showToast(lang === 'ar' ? 'تم قبول الطلب! توجه للمتجر' : 'Order accepted!');
+        showToast(lang === 'ar' ? 'تم قبول الطلب! تم تفعيل المسار الحي' : 'Order accepted! Live route active');
+        if (driverRef.current) {
+          updateGpsOnServer(driverRef.current.lat, driverRef.current.lng, 20, 'live');
+        }
+        if (!manualOverride && navigator.geolocation) {
+          navigator.geolocation.getCurrentPosition(
+            (pos) => {
+              const lat = Number(pos.coords.latitude.toFixed(6));
+              const lng = Number(pos.coords.longitude.toFixed(6));
+              lastLiveSentRef.current = { lat, lng, ts: Date.now() };
+              updateGpsOnServer(lat, lng, 15, 'live');
+            },
+            () => {},
+            { enableHighAccuracy: true, timeout: 6000 }
+          );
+        }
       } else {
         setOrders((prev) => prev.filter((o) => o.id !== orderId));
         showToast(
@@ -844,9 +982,11 @@ export default function App() {
       pulse: driver.isOnline,
     },
   ];
-  const routePoints: Array<[number, number]> = [[driver.lat, driver.lng]];
-
+  const routePolylines: MapPolylineSegment[] = [];
   let distToTargetKm: number | null = null;
+  let etaToTargetMin: number | null = null;
+  let routeSourceText = '';
+  let targetCoords: { lat: number; lng: number } | null = null;
   let targetLabel = '';
   if (currentFocusOrder) {
     if (currentFocusOrder.storeLat != null && currentFocusOrder.storeLng != null) {
@@ -861,7 +1001,6 @@ export default function App() {
         emoji: '🏪',
         color: '#2563EB',
       });
-      routePoints.push([currentFocusOrder.storeLat, currentFocusOrder.storeLng]);
     }
     mapMarkers.push({
       id: 'customer',
@@ -871,10 +1010,6 @@ export default function App() {
       emoji: '📍',
       color: '#F59E0B',
     });
-    routePoints.push([
-      currentFocusOrder.deliveryLat,
-      currentFocusOrder.deliveryLng,
-    ]);
 
     const goingToStore = ['assigned', 'accepted', 'preparing'].includes(
       currentFocusOrder.status
@@ -885,10 +1020,48 @@ export default function App() {
     const tLng = goingToStore
       ? currentFocusOrder.storeLng ?? currentFocusOrder.deliveryLng
       : currentFocusOrder.deliveryLng;
-    distToTargetKm = haversineDistanceKm(
-      { lat: driver.lat, lng: driver.lng },
-      { lat: tLat, lng: tLng }
-    );
+    targetCoords = { lat: tLat, lng: tLng };
+
+    if (activeLegRoute?.geometry && activeLegRoute.geometry.length >= 2) {
+      routePolylines.push({
+        coords: activeLegRoute.geometry,
+        color: '#10B981',
+        weight: 5,
+      });
+    } else {
+      routePolylines.push({
+        coords: [
+          [driver.lat, driver.lng],
+          [tLat, tLng],
+        ],
+        color: '#10B981',
+        weight: 4,
+        dashArray: '6 6',
+      });
+    }
+
+    if (goingToStore && storeToCustRoute?.geometry && storeToCustRoute.geometry.length >= 2) {
+      routePolylines.push({
+        coords: storeToCustRoute.geometry,
+        color: '#6366F1',
+        weight: 3.5,
+        dashArray: '8 6',
+        opacity: 0.78,
+      });
+    }
+
+    distToTargetKm =
+      activeLegRoute?.distanceKm ??
+      haversineDistanceKm({ lat: driver.lat, lng: driver.lng }, { lat: tLat, lng: tLng });
+    etaToTargetMin = activeLegRoute?.durationMinutes ?? currentFocusOrder.etaMinutes;
+    routeSourceText =
+      activeLegRoute?.source === 'google_routes'
+        ? 'Google Fastest'
+        : activeLegRoute?.source === 'osrm'
+        ? lang === 'ar'
+          ? 'أسرع مسار فعلي'
+          : 'Fastest Road'
+        : '';
     targetLabel = goingToStore
       ? lang === 'ar'
         ? 'للمتجر'
@@ -1347,34 +1520,49 @@ export default function App() {
                   <p className="text-[11px] text-slate-500">
                     {driver.lat.toFixed(5)}, {driver.lng.toFixed(5)}
                     {distToTargetKm != null
-                      ? ` • ${distToTargetKm} ${lang === 'ar' ? 'كم' : 'km'} ${targetLabel}`
+                      ? ` • 🛣️ ${distToTargetKm} ${lang === 'ar' ? 'كم' : 'km'} ${targetLabel}${
+                          etaToTargetMin ? ` (~${etaToTargetMin} ${lang === 'ar' ? 'د' : 'min'})` : ''
+                        }${routeSourceText ? ` • ${routeSourceText}` : ''}`
                       : ''}
                   </p>
                 </div>
 
-                <button
-                  onClick={toggleRealGpsWatch}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 ${
-                    watchingGps && !manualOverride
-                      ? 'bg-emerald-600 text-white'
-                      : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
-                  }`}
-                >
-                  <Compass className="w-3.5 h-3.5" />
-                  {watchingGps && !manualOverride
-                    ? lang === 'ar'
-                      ? 'GPS المباشر يعمل'
-                      : 'Live GPS Active'
-                    : lang === 'ar'
-                    ? 'تشغيل GPS المباشر'
-                    : 'Resume Live GPS'}
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {targetCoords && (
+                    <a
+                      href={`https://www.google.com/maps/dir/?api=1&origin=${driver.lat},${driver.lng}&destination=${targetCoords.lat},${targetCoords.lng}&travelmode=driving`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-sm"
+                    >
+                      <Navigation className="w-3.5 h-3.5" />
+                      {lang === 'ar' ? 'خرائط جوجل' : 'Google Maps'}
+                    </a>
+                  )}
+                  <button
+                    onClick={toggleRealGpsWatch}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 ${
+                      watchingGps && !manualOverride
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
+                    }`}
+                  >
+                    <Compass className="w-3.5 h-3.5" />
+                    {watchingGps && !manualOverride
+                      ? lang === 'ar'
+                        ? 'GPS المباشر يعمل'
+                        : 'Live GPS Active'
+                      : lang === 'ar'
+                      ? 'تشغيل GPS المباشر'
+                      : 'Resume Live GPS'}
+                  </button>
+                </div>
               </div>
 
               <CartoMap
                 center={{ lat: driver.lat, lng: driver.lng }}
                 markers={mapMarkers}
-                polyline={routePoints}
+                polylines={routePolylines}
                 onSelectPoint={(lat, lng) => {
                   setManualOverride(true);
                   updateGpsOnServer(

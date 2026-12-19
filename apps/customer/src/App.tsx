@@ -63,6 +63,7 @@ import {
   type PaymentReceivingConfig,
   type Product,
   type PromoCode,
+  type RouteDistanceResult,
   type SavedAddress,
   type Store,
   type StoreCategory,
@@ -76,7 +77,7 @@ import { apiRequest } from './api';
 import { InstallAppButton } from './components/InstallAppButton';
 import { AddressPickerModal, type ActiveDeliveryLocation } from './components/AddressPickerModal';
 import { AuthScreen } from './components/AuthScreen';
-import { CartoMap, type MapMarker } from './components/CartoMap';
+import { CartoMap, type MapMarker, type MapPolylineSegment } from './components/CartoMap';
 import { FloatingAIRobot } from './components/FloatingAIRobot';
 import { InstaPayPayCard } from './components/InstaPayPayCard';
 import { MobileHeroSlider } from './components/MobileHeroSlider';
@@ -269,6 +270,12 @@ export default function App() {
   const [liveDriverPos, setLiveDriverPos] = useState<
     Record<string, { lat: number; lng: number }>
   >({});
+  const [liveDriverRoute, setLiveDriverRoute] = useState<{
+    orderId: string;
+    target: 'store' | 'customer';
+    route: RouteDistanceResult | null;
+  }>({ orderId: '', target: 'store', route: null });
+  const lastRouteKeyRef = useRef<string>('');
 
   // Review draft for delivered order
   const [reviewDraft, setReviewDraft] = useState({
@@ -710,7 +717,7 @@ export default function App() {
     return () => {
       socket.off(eventName, handler);
     };
-  }, [trackedOrder?.driverId]);
+  }, [trackedOrder?.driverId, socketConnected]);
 
   const isFavorited = useCallback(
     (targetType: 'store' | 'product', targetId: string) =>
@@ -1330,10 +1337,75 @@ export default function App() {
     apiRequest('/api/notifications/read-all', { method: 'POST' }, token).catch(() => {});
   };
 
-  // Tracking Map Markers & Live Telemetry
+  // Fetch live actual road route from moving driver to current destination (Store or Customer)
+  useEffect(() => {
+    if (!token || !trackedOrder || !trackedOrder.driverId) {
+      return;
+    }
+    if (!['assigned', 'accepted', 'preparing', 'picked_up', 'on_the_way'].includes(trackedOrder.status)) {
+      return;
+    }
+    const livePos = liveDriverPos[trackedOrder.driverId];
+    const dLat = livePos?.lat ?? trackedOrder.driverLat;
+    const dLng = livePos?.lng ?? trackedOrder.driverLng;
+    if (dLat == null || dLng == null) return;
+
+    const goingToStore = ['assigned', 'accepted', 'preparing'].includes(trackedOrder.status);
+    const toLat = goingToStore
+      ? trackedOrder.storeLat ?? trackedOrder.deliveryLat
+      : trackedOrder.deliveryLat;
+    const toLng = goingToStore
+      ? trackedOrder.storeLng ?? trackedOrder.deliveryLng
+      : trackedOrder.deliveryLng;
+
+    const reqKey = `${trackedOrder.id}:${goingToStore ? 'store' : 'customer'}:${dLat.toFixed(3)},${dLng.toFixed(3)}->${toLat.toFixed(4)},${toLng.toFixed(4)}`;
+    if (lastRouteKeyRef.current === reqKey) return;
+    lastRouteKeyRef.current = reqKey;
+
+    let cancelled = false;
+    apiRequest<{ route: RouteDistanceResult }>(
+      `/api/geo/route?fromLat=${dLat}&fromLng=${dLng}&toLat=${toLat}&toLng=${toLng}`,
+      {},
+      token
+    )
+      .then((res) => {
+        if (!cancelled) {
+          setLiveDriverRoute({
+            orderId: trackedOrder.id,
+            target: goingToStore ? 'store' : 'customer',
+            route: res.route,
+          });
+        }
+      })
+      .catch(() => {
+        // ignore transient errors; fallback polyline stays visible
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    token,
+    trackedOrder?.id,
+    trackedOrder?.status,
+    trackedOrder?.driverId,
+    trackedOrder?.driverLat,
+    trackedOrder?.driverLng,
+    trackedOrder?.storeLat,
+    trackedOrder?.storeLng,
+    trackedOrder?.deliveryLat,
+    trackedOrder?.deliveryLng,
+    liveDriverPos,
+  ]);
+
+  // Tracking Map Markers & Multi-Leg Actual Road Polylines
   const trackingMarkers: MapMarker[] = [];
   const trackingLine: Array<[number, number]> = [];
+  const trackingPolylines: MapPolylineSegment[] = [];
   let liveDriverDistKm: number | null = null;
+  let liveDriverEtaMin: number | null = null;
+  let liveRouteSourceLabel: string | null = null;
+
   if (trackedOrder) {
     if (trackedOrder.storeLat != null && trackedOrder.storeLng != null) {
       trackingMarkers.push({
@@ -1362,15 +1434,37 @@ export default function App() {
     if (trackedOrder.routeGeometry && trackedOrder.routeGeometry.length >= 2) {
       trackingLine.splice(0, trackingLine.length, ...trackedOrder.routeGeometry);
     }
+
+    const activeRoute =
+      liveDriverRoute.orderId === trackedOrder.id ? liveDriverRoute.route : null;
+    const isBeforePickup = ['assigned', 'accepted', 'preparing'].includes(
+      trackedOrder.status
+    );
+    const isEnRouteToCustomer = ['picked_up', 'on_the_way'].includes(
+      trackedOrder.status
+    );
+
     if (trackedOrder.driverId) {
       const livePos = liveDriverPos[trackedOrder.driverId];
       const dLat = livePos?.lat ?? trackedOrder.driverLat;
       const dLng = livePos?.lng ?? trackedOrder.driverLng;
       if (dLat != null && dLng != null) {
-        liveDriverDistKm = haversineDistanceKm(
-          { lat: dLat, lng: dLng },
-          { lat: trackedOrder.deliveryLat, lng: trackedOrder.deliveryLng }
-        );
+        liveDriverDistKm =
+          activeRoute?.distanceKm ??
+          haversineDistanceKm(
+            { lat: dLat, lng: dLng },
+            { lat: trackedOrder.deliveryLat, lng: trackedOrder.deliveryLng }
+          );
+        liveDriverEtaMin = activeRoute?.durationMinutes ?? trackedOrder.etaMinutes;
+        liveRouteSourceLabel =
+          activeRoute?.source === 'google_routes'
+            ? 'Google Traffic-Aware'
+            : activeRoute?.source === 'osrm'
+            ? lang === 'ar'
+              ? 'مسار فعلي أسرع'
+              : 'Fastest Road Route'
+            : null;
+
         trackingMarkers.push({
           id: 'driver',
           lat: dLat,
@@ -1382,7 +1476,59 @@ export default function App() {
           color: '#059669',
           pulse: !['delivered', 'cancelled'].includes(trackedOrder.status),
         });
+
+        if (isBeforePickup) {
+          if (activeRoute?.geometry && activeRoute.geometry.length >= 2) {
+            trackingPolylines.push({
+              coords: activeRoute.geometry,
+              color: '#059669',
+              weight: 5,
+            });
+          } else if (trackedOrder.storeLat != null && trackedOrder.storeLng != null) {
+            trackingPolylines.push({
+              coords: [
+                [dLat, dLng],
+                [trackedOrder.storeLat, trackedOrder.storeLng],
+              ],
+              color: '#059669',
+              weight: 4,
+              dashArray: '6 6',
+            });
+          }
+          if (trackingLine.length >= 2) {
+            trackingPolylines.push({
+              coords: trackingLine,
+              color: '#6366F1',
+              weight: 3.5,
+              dashArray: '8 6',
+              opacity: 0.75,
+            });
+          }
+        } else if (isEnRouteToCustomer) {
+          if (activeRoute?.geometry && activeRoute.geometry.length >= 2) {
+            trackingPolylines.push({
+              coords: activeRoute.geometry,
+              color: '#059669',
+              weight: 5,
+            });
+          } else if (trackingLine.length >= 2) {
+            trackingPolylines.push({
+              coords: trackingLine,
+              color: '#059669',
+              weight: 5,
+            });
+          }
+        }
       }
+    }
+
+    if (trackingPolylines.length === 0 && trackingLine.length >= 2) {
+      trackingPolylines.push({
+        coords: trackingLine,
+        color: '#0F766E',
+        weight: 4,
+        dashArray: '8 6',
+      });
     }
   }
 
@@ -2946,13 +3092,50 @@ export default function App() {
                       </div>
                     </div>
 
+                    {trackedOrder.driverId &&
+                      ['accepted', 'preparing', 'picked_up', 'on_the_way'].includes(
+                        trackedOrder.status
+                      ) && (
+                        <div className="rounded-2xl bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div className="flex items-center gap-2 font-extrabold text-emerald-900">
+                            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-ping" />
+                            <span>
+                              {['accepted', 'preparing'].includes(trackedOrder.status)
+                                ? lang === 'ar'
+                                  ? '🛵 الكابتن يتحرك الآن نحو المتجر عبر أسرع مسار'
+                                  : '🛵 Rider heading to store via fastest route'
+                                : lang === 'ar'
+                                ? '🛵 الكابتن في طريقه إليك الآن عبر المسار الفعلي'
+                                : '🛵 Rider heading to you via live road route'}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5 text-[11px] font-bold text-teal-800">
+                            {liveDriverDistKm != null && (
+                              <span className="px-2 py-0.5 rounded-lg bg-white border border-emerald-200">
+                                🛣️ {liveDriverDistKm} {t.km}
+                              </span>
+                            )}
+                            {liveDriverEtaMin != null && (
+                              <span className="px-2 py-0.5 rounded-lg bg-white border border-emerald-200">
+                                ⏱️ ~{liveDriverEtaMin} {t.min}
+                              </span>
+                            )}
+                            {liveRouteSourceLabel && (
+                              <span className="px-2 py-0.5 rounded-lg bg-emerald-600 text-white text-[10px]">
+                                {liveRouteSourceLabel}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
                     <CartoMap
                       center={{
                         lat: trackedOrder.deliveryLat,
                         lng: trackedOrder.deliveryLng,
                       }}
                       markers={trackingMarkers}
-                      polyline={trackingLine}
+                      polylines={trackingPolylines}
                       heightClass="h-64"
                     />
 

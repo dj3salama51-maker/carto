@@ -1,8 +1,10 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { requireAuth, requireRole, type AuthenticatedRequest } from '../../core/auth.js';
+import type { PricingService } from '../pricing/pricing.service.js';
 import type { GeoService } from './geo.service.js';
 import { GeocodeService } from './geocode.service.js';
+import type { RoutingService } from './routing.service.js';
 
 const locationSchema = z.object({
   lat: z.number().min(-90).max(90),
@@ -23,9 +25,50 @@ const relocateSchema = z.object({
   lng: z.number().min(-180).max(180),
 });
 
-export function createGeoRouter(geoService: GeoService): Router {
+export function createGeoRouter(
+  geoService: GeoService,
+  routingService?: RoutingService,
+  pricingService?: PricingService
+): Router {
   const router = Router();
   const geocodeService = new GeocodeService();
+
+  router.get('/geo/route', async (req, res) => {
+    const fromLat = Number(req.query.fromLat);
+    const fromLng = Number(req.query.fromLng);
+    const toLat = Number(req.query.toLat);
+    const toLng = Number(req.query.toLng);
+
+    if (
+      !Number.isFinite(fromLat) ||
+      !Number.isFinite(fromLng) ||
+      !Number.isFinite(toLat) ||
+      !Number.isFinite(toLng)
+    ) {
+      res.status(400).json({ error: 'Valid fromLat, fromLng, toLat, and toLng are required' });
+      return;
+    }
+
+    const fallbackFactor = pricingService?.getRules().roadFallbackFactor ?? 1.32;
+    const route = routingService
+      ? await routingService.getDrivingRoute(
+          { lat: fromLat, lng: fromLng },
+          { lat: toLat, lng: toLng },
+          fallbackFactor
+        )
+      : {
+          distanceKm: 0,
+          durationMinutes: 1,
+          straightLineKm: 0,
+          source: 'fallback_road' as const,
+          geometry: [
+            [fromLat, fromLng] as [number, number],
+            [toLat, toLng] as [number, number],
+          ],
+        };
+
+    res.json({ route });
+  });
 
   router.get('/geo/search', async (req, res) => {
     const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
