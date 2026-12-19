@@ -7,11 +7,13 @@ import {
   Bot,
   Calculator,
   CheckCircle2,
+  Clock,
   Compass,
   Cpu,
   Edit3,
   ExternalLink,
   Eye,
+  EyeOff,
   KeyRound,
   Languages,
   Layers,
@@ -107,6 +109,7 @@ export default function App() {
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showAdminPassword, setShowAdminPassword] = useState(false);
   const [authError, setAuthError] = useState('');
 
   const [metrics, setMetrics] = useState<SystemMetrics | null>(null);
@@ -178,6 +181,10 @@ export default function App() {
   const [purgingDemo, setPurgingDemo] = useState(false);
 
   // Filters
+  const [orderSearch, setOrderSearch] = useState('');
+  const [orderStatusFilter, setOrderStatusFilter] = useState<
+    'all' | 'active' | 'pending' | 'delivered' | 'cancelled'
+  >('all');
   const [storeSearch, setStoreSearch] = useState('');
   const [productSearch, setProductSearch] = useState('');
   const [productStoreFilter, setProductStoreFilter] = useState('all');
@@ -1507,6 +1514,42 @@ export default function App() {
     );
   }, [drivers, driverSearch]);
 
+  const activeOrdersCount = useMemo(
+    () => orders.filter((o) => !['delivered', 'cancelled'].includes(o.status)).length,
+    [orders]
+  );
+
+  const pendingTopUpsCount = useMemo(
+    () => topupRequests.filter((r) => r.status === 'pending').length,
+    [topupRequests]
+  );
+
+  const filteredOrders = useMemo(() => {
+    const q = orderSearch.trim().toLowerCase();
+    return orders.filter((o) => {
+      if (orderStatusFilter === 'active' && ['delivered', 'cancelled'].includes(o.status)) {
+        return false;
+      }
+      if (orderStatusFilter === 'pending' && o.status !== 'pending' && o.status !== 'assigned') {
+        return false;
+      }
+      if (orderStatusFilter === 'delivered' && o.status !== 'delivered') {
+        return false;
+      }
+      if (orderStatusFilter === 'cancelled' && o.status !== 'cancelled') {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        o.id.toLowerCase().includes(q) ||
+        (o.storeNameAr ?? '').toLowerCase().includes(q) ||
+        (o.storeNameEn ?? '').toLowerCase().includes(q) ||
+        (o.customerName ?? '').toLowerCase().includes(q) ||
+        (o.driverName ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [orders, orderSearch, orderStatusFilter]);
+
   const { mapMarkers, activePolylines } = useMemo(() => {
     const markers: MapMarker[] = [];
     const lines: Array<Array<[number, number]>> = [];
@@ -1544,16 +1587,20 @@ export default function App() {
           emoji: '📍',
           color: '#EF4444',
         });
-        const line: Array<[number, number]> = [];
-        if (o.driverId) {
-          const drv = drivers.find((d) => d.userId === o.driverId);
-          if (drv) line.push([drv.lat, drv.lng]);
+        if (o.routeGeometry && o.routeGeometry.length >= 2) {
+          lines.push(o.routeGeometry);
+        } else {
+          const line: Array<[number, number]> = [];
+          if (o.driverId) {
+            const drv = drivers.find((d) => d.userId === o.driverId);
+            if (drv) line.push([drv.lat, drv.lng]);
+          }
+          if (o.storeLat != null && o.storeLng != null) {
+            line.push([o.storeLat, o.storeLng]);
+          }
+          line.push([o.deliveryLat, o.deliveryLng]);
+          if (line.length >= 2) lines.push(line);
         }
-        if (o.storeLat != null && o.storeLng != null) {
-          line.push([o.storeLat, o.storeLng]);
-        }
-        line.push([o.deliveryLat, o.deliveryLng]);
-        if (line.length >= 2) lines.push(line);
       }
     }
 
@@ -1562,33 +1609,39 @@ export default function App() {
 
   if (!token || !adminUser) {
     return (
-      <div className="min-h-screen bg-[#111834] text-white flex items-center justify-center p-4">
-        <div className="w-full max-w-md bg-slate-900/95 border border-violet-500/25 rounded-3xl p-8 space-y-5 shadow-2xl">
+      <div className="min-h-screen bg-[#0D132B] text-white relative overflow-hidden flex items-center justify-center p-4">
+        <div className="pointer-events-none absolute -top-40 -start-32 w-[28rem] h-[28rem] bg-violet-600/30 rounded-full blur-3xl" />
+        <div className="pointer-events-none absolute -bottom-40 -end-32 w-[28rem] h-[28rem] bg-emerald-500/20 rounded-full blur-3xl" />
+        <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(rgba(255,255,255,0.06)_1px,transparent_1px)] [background-size:22px_22px]" />
+
+        <div className="relative w-full max-w-md bg-slate-900/90 backdrop-blur-2xl border border-violet-400/25 rounded-[32px] p-8 space-y-5 shadow-[0_30px_80px_-15px_rgba(0,0,0,0.75)] animate-carto-up">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
-              <img
-                src={`${import.meta.env.BASE_URL}logo.webp`}
-                alt="Carto Operations"
-                className="w-12 h-12 rounded-2xl bg-white p-1 object-contain shadow-lg"
-              />
+              <div className="w-13 h-13 rounded-2xl bg-gradient-to-br from-violet-500 to-teal-400 p-0.5 shadow-lg">
+                <img
+                  src={`${import.meta.env.BASE_URL}logo.webp`}
+                  alt="Carto Operations"
+                  className="w-12 h-12 rounded-[14px] bg-white p-1 object-contain"
+                />
+              </div>
               <div>
-                <h1 className="font-extrabold text-xl">Carto Operations</h1>
-                <p className="text-xs text-violet-300">
-                  {lang === 'ar' ? 'غرفة عمليات السيرفر والأسطول' : 'Server & Fleet Control Room'}
+                <h1 className="font-extrabold text-xl">Carto Ops</h1>
+                <p className="text-xs text-violet-300 font-semibold">
+                  {lang === 'ar' ? 'مركز عمليات السيرفر والأسطول' : 'Enterprise Dispatch & Control Room'}
                 </p>
               </div>
             </div>
             <button
               onClick={() => setLang(lang === 'ar' ? 'en' : 'ar')}
-              className="px-3 py-1.5 rounded-xl bg-slate-800 text-xs font-bold flex items-center gap-1"
+              className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold flex items-center gap-1 transition"
             >
-              <Languages className="w-4 h-4" />
+              <Languages className="w-4 h-4 text-violet-300" />
               {lang === 'ar' ? 'EN' : 'عربي'}
             </button>
           </div>
 
           {authError && (
-            <div className="p-3 rounded-xl bg-rose-950 border border-rose-800 text-rose-200 text-xs">
+            <div className="p-3 rounded-2xl bg-rose-950/90 border border-rose-700 text-rose-200 text-xs font-bold">
               {authError}
             </div>
           )}
@@ -1600,19 +1653,28 @@ export default function App() {
               placeholder={lang === 'ar' ? 'البريد الإلكتروني للإدارة' : 'Admin Email'}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              className="w-full px-4 py-3 rounded-xl bg-slate-800 border border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="w-full px-4 py-3 rounded-2xl bg-slate-800/90 border border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500 transition"
             />
-            <input
-              type="password"
-              required
-              placeholder={lang === 'ar' ? 'كلمة المرور' : 'Password'}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="w-full px-4 py-3 rounded-xl bg-slate-800 border border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            />
+            <div className="relative">
+              <input
+                type={showAdminPassword ? 'text' : 'password'}
+                required
+                placeholder={lang === 'ar' ? 'كلمة المرور' : 'Password'}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="w-full ps-4 pe-11 py-3 rounded-2xl bg-slate-800/90 border border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500 transition"
+              />
+              <button
+                type="button"
+                onClick={() => setShowAdminPassword((v) => !v)}
+                className="absolute top-1/2 -translate-y-1/2 end-3 p-1.5 text-slate-400 hover:text-white"
+              >
+                {showAdminPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
             <button
               type="submit"
-              className="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 font-extrabold text-sm"
+              className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-violet-600 to-teal-600 hover:from-violet-500 hover:to-teal-500 font-extrabold text-sm shadow-lg transition active:scale-[0.99]"
             >
               {lang === 'ar' ? 'دخول غرفة العمليات' : 'Enter Control Room'}
             </button>
@@ -1626,118 +1688,265 @@ export default function App() {
     );
   }
 
+  const navGroups: Array<{
+    titleAr: string;
+    titleEn: string;
+    items: Array<{
+      id: AdminTab;
+      labelAr: string;
+      labelEn: string;
+      icon: typeof MapIcon;
+      badge?: number;
+      badgeCls?: string;
+    }>;
+  }> = [
+    {
+      titleAr: 'العمليات المباشرة',
+      titleEn: 'Live Operations',
+      items: [
+        { id: 'overview', labelAr: 'الخريطة والمؤشرات', labelEn: 'Live Map & KPIs', icon: MapIcon },
+        {
+          id: 'orders',
+          labelAr: 'الطلبات والتعيين',
+          labelEn: 'Orders & Dispatch',
+          icon: Package,
+          badge: activeOrdersCount > 0 ? activeOrdersCount : undefined,
+          badgeCls: 'bg-emerald-500 text-slate-950',
+        },
+      ],
+    },
+    {
+      titleAr: 'الإدارة والأسطول',
+      titleEn: 'Catalog & Fleet',
+      items: [
+        { id: 'stores', labelAr: `المتاجر (${stores.length})`, labelEn: `Stores (${stores.length})`, icon: StoreIcon },
+        { id: 'products', labelAr: `الأصناف (${products.length})`, labelEn: `Products (${products.length})`, icon: ShoppingBag },
+        { id: 'drivers', labelAr: `الدليفري (${drivers.length})`, labelEn: `Drivers (${drivers.length})`, icon: Truck },
+        { id: 'zones', labelAr: `المناطق والذروة (${zones.length})`, labelEn: `Zones & Surge (${zones.length})`, icon: Zap },
+      ],
+    },
+    {
+      titleAr: 'المالية والتسعير',
+      titleEn: 'Finance & Growth',
+      items: [
+        { id: 'accounting', labelAr: 'محرك الأسعار والتسويات', labelEn: 'Pricing & Settlements', icon: Calculator },
+        { id: 'analytics', labelAr: 'التحليلات والمدفوعات', labelEn: 'Analytics & Payouts', icon: BarChart3 },
+        { id: 'promos', labelAr: 'أكواد الخصم', labelEn: 'Promo Codes', icon: Tag },
+      ],
+    },
+    {
+      titleAr: 'النظام والذكاء',
+      titleEn: 'System & AI',
+      items: [
+        {
+          id: 'settings',
+          labelAr: 'إعدادات AI والمحفظة',
+          labelEn: 'AI & Wallet Settings',
+          icon: Settings,
+          badge: pendingTopUpsCount > 0 ? pendingTopUpsCount : undefined,
+          badgeCls: 'bg-amber-400 text-slate-950',
+        },
+        { id: 'architecture', labelAr: 'البروتوكول والتوسع', labelEn: 'Protocol & Scale', icon: Layers },
+      ],
+    },
+  ];
+
+  const flatNavItems = navGroups.flatMap((g) => g.items);
+
   return (
-    <div className="min-h-screen bg-slate-100 flex flex-col">
+    <div className="min-h-screen carto-admin-mesh flex flex-col lg:flex-row">
       {toast && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[70] bg-slate-900 text-white px-4 py-2.5 rounded-2xl shadow-xl text-xs font-bold flex items-center gap-2">
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[70] bg-[#0D132B]/95 backdrop-blur-md text-white px-5 py-2.5 rounded-2xl shadow-2xl border border-violet-400/30 text-xs font-bold flex items-center gap-2 animate-carto-up">
           <CheckCircle2 className="w-4 h-4 text-emerald-400" />
           <span>{toast}</span>
         </div>
       )}
 
-      <header className="bg-[#111834] text-white px-6 py-3.5 border-b border-violet-500/25">
-        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
+      {/* Desktop Enterprise Dark Sidebar */}
+      <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 bg-[#0D132B] text-white border-e border-violet-500/20 lg:sticky lg:top-0 lg:h-screen">
+        <div className="p-4 border-b border-white/10 flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-violet-500 to-teal-400 p-0.5 shrink-0 shadow">
             <img
               src={`${import.meta.env.BASE_URL}logo.webp`}
               alt="Carto"
-              className="w-10 h-10 rounded-xl bg-white p-0.5 object-contain shadow"
+              className="w-full h-full rounded-[10px] bg-white p-0.5 object-contain"
             />
-            <div>
-              <h1 className="font-extrabold text-base">
-                Carto Operations Control Room
-              </h1>
-              <p className="text-[11px] text-violet-300">
-                Phase 4 Enterprise Scale • AI:{' '}
-                <span className="text-emerald-400 font-bold">
-                  {metrics?.aiProvider ?? 'local'}
-                </span>
-              </p>
+          </div>
+          <div className="min-w-0">
+            <div className="font-extrabold text-sm leading-tight truncate">Carto Ops</div>
+            <div className="text-[10px] text-emerald-300 font-bold flex items-center gap-1 mt-0.5">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
+              <span>{lang === 'ar' ? 'نظام حي ومباشر' : 'Enterprise Live'}</span>
+            </div>
+          </div>
+        </div>
+
+        <nav className="flex-1 overflow-y-auto p-3 space-y-4">
+          {navGroups.map((group) => (
+            <div key={group.titleEn} className="space-y-1">
+              <div className="px-2.5 text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
+                {lang === 'ar' ? group.titleAr : group.titleEn}
+              </div>
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                const active = tab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setTab(item.id)}
+                    className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-xs font-extrabold transition ${
+                      active
+                        ? 'bg-gradient-to-r from-violet-600 to-teal-600 text-white shadow-md'
+                        : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 truncate">
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span className="truncate">{lang === 'ar' ? item.labelAr : item.labelEn}</span>
+                    </span>
+                    {item.badge !== undefined && (
+                      <span
+                        className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
+                          item.badgeCls ?? 'bg-white/20 text-white'
+                        }`}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+        </nav>
+
+        <div className="p-3 border-t border-white/10 space-y-2 text-[11px]">
+          <div className="rounded-xl bg-white/5 border border-white/10 p-2.5 space-y-1">
+            <div className="flex items-center justify-between">
+              <span className="text-slate-400">AI</span>
+              <span className="font-bold text-emerald-300">{metrics?.aiProvider ?? 'local'}</span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-slate-400">{lang === 'ar' ? 'التخزين' : 'Storage'}</span>
+              <span
+                className={`font-bold ${
+                  metrics?.persistence?.isPersistent ? 'text-emerald-300' : 'text-amber-300'
+                }`}
+              >
+                {metrics?.persistence?.isPersistent ? 'postgres-sync ✓' : 'ephemeral !'}
+              </span>
+            </div>
+          </div>
+          <button
+            onClick={() => {
+              localStorage.removeItem('carto_admin_token');
+              setToken(null);
+              setAdminUser(null);
+            }}
+            className="w-full py-2 rounded-xl bg-rose-950/80 hover:bg-rose-900 text-rose-200 font-extrabold flex items-center justify-center gap-1.5 transition"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            {lang === 'ar' ? 'تسجيل الخروج' : 'Sign Out'}
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Content Shell */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        <header className="sticky top-0 z-30 bg-white/90 backdrop-blur-xl px-4 sm:px-6 py-3 border-b border-slate-200/90 shadow-sm">
+          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <img
+                src={`${import.meta.env.BASE_URL}logo.webp`}
+                alt="Carto"
+                className="lg:hidden w-9 h-9 rounded-xl bg-white p-0.5 object-contain shadow border border-slate-200"
+              />
+              <div className="min-w-0">
+                <h1 className="font-extrabold text-sm sm:text-base text-[#0D132B] truncate">
+                  {(() => {
+                    const activeMeta = flatNavItems.find((i) => i.id === tab);
+                    return activeMeta
+                      ? lang === 'ar'
+                        ? activeMeta.labelAr
+                        : activeMeta.labelEn
+                      : 'Carto Operations';
+                  })()}
+                </h1>
+                <p className="text-[11px] text-slate-500 hidden sm:block">
+                  {lang === 'ar'
+                    ? `متصل: ${metrics?.connectedSockets ?? 0} جهاز • كباتن أونلاين: ${metrics?.onlineDrivers ?? 0}`
+                    : `Connected: ${metrics?.connectedSockets ?? 0} sockets • Online drivers: ${metrics?.onlineDrivers ?? 0}`}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <a
+                href="/merchant/"
+                target="_blank"
+                rel="noreferrer"
+                className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 text-xs font-extrabold flex items-center gap-1.5 transition"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{lang === 'ar' ? 'بوابة المتاجر' : 'Merchant Portal'}</span>
+              </a>
+              <InstallAppButton lang={lang} variant="header" />
+              <button
+                onClick={loadAll}
+                className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 transition"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{lang === 'ar' ? 'تحديث' : 'Refresh'}</span>
+              </button>
+              <button
+                onClick={() => setLang(lang === 'ar' ? 'en' : 'ar')}
+                className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-extrabold"
+              >
+                {lang === 'ar' ? 'EN' : 'AR'}
+              </button>
+              <button
+                onClick={() => {
+                  localStorage.removeItem('carto_admin_token');
+                  setToken(null);
+                  setAdminUser(null);
+                }}
+                className="lg:hidden p-2 rounded-xl bg-rose-50 text-rose-700"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <a
-              href="/merchant/"
-              target="_blank"
-              rel="noreferrer"
-              className="px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-400/40 text-xs font-extrabold flex items-center gap-1.5"
-            >
-              <ExternalLink className="w-3.5 h-3.5" />
-              {lang === 'ar' ? 'بوابة المتاجر' : 'Merchant Portal'}
-            </a>
-            <InstallAppButton lang={lang} variant="header" />
-            <button
-              onClick={loadAll}
-              className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold flex items-center gap-1.5"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              {lang === 'ar' ? 'تحديث' : 'Refresh'}
-            </button>
-            <button
-              onClick={() => setLang(lang === 'ar' ? 'en' : 'ar')}
-              className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold"
-            >
-              {lang === 'ar' ? 'EN' : 'AR'}
-            </button>
-            <button
-              onClick={() => {
-                localStorage.removeItem('carto_admin_token');
-                setToken(null);
-                setAdminUser(null);
-              }}
-              className="p-2 rounded-xl bg-rose-950 text-rose-300"
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
+          {/* Mobile/Tablet Horizontal Scroll Tab Strip */}
+          <div className="lg:hidden flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-2.5">
+            {flatNavItems.map((item) => {
+              const Icon = item.icon;
+              const active = tab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => setTab(item.id)}
+                  className={`px-3 py-1.5 rounded-xl text-[11px] font-extrabold whitespace-nowrap flex items-center gap-1.5 border transition shrink-0 ${
+                    active
+                      ? 'bg-[#0D132B] text-white border-[#0D132B]'
+                      : 'bg-slate-50 text-slate-600 border-slate-200'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{lang === 'ar' ? item.labelAr : item.labelEn}</span>
+                  {item.badge !== undefined && (
+                    <span className="px-1.5 rounded-full bg-emerald-400 text-slate-950 text-[10px]">
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </div>
-        </div>
-      </header>
+        </header>
 
-      <div className="max-w-7xl w-full mx-auto px-4 sm:px-6 py-5 space-y-5 flex-1">
-        {/* Nav Tabs */}
-        <div className="flex flex-wrap gap-2">
-          {(
-            [
-              { id: 'overview', labelAr: 'الخريطة والمؤشرات', labelEn: 'Live Map & KPIs', icon: MapIcon },
-              { id: 'orders', labelAr: 'الطلبات والتعيين', labelEn: 'Orders & Dispatch', icon: Package },
-              { id: 'stores', labelAr: `المتاجر (${stores.length})`, labelEn: `Stores (${stores.length})`, icon: StoreIcon },
-              { id: 'products', labelAr: `الأصناف (${products.length})`, labelEn: `Products (${products.length})`, icon: ShoppingBag },
-              { id: 'drivers', labelAr: `الدليفري (${drivers.length})`, labelEn: `Drivers (${drivers.length})`, icon: Truck },
-              { id: 'zones', labelAr: `المناطق والذروة (${zones.length})`, labelEn: `Zones & Surge (${zones.length})`, icon: Zap },
-              { id: 'analytics', labelAr: 'التحليلات والمدفوعات', labelEn: 'Analytics & Payouts', icon: BarChart3 },
-              { id: 'accounting', labelAr: 'محرك الأسعار والحسابات', labelEn: 'Pricing & Settlements', icon: Calculator },
-              { id: 'promos', labelAr: 'أكواد الخصم', labelEn: 'Promo Codes', icon: Tag },
-              {
-                id: 'settings',
-                labelAr: `إعدادات الـ AI والمحفظة (${
-                  topupRequests.filter((r) => r.status === 'pending').length
-                })`,
-                labelEn: `AI & Wallet Settings (${
-                  topupRequests.filter((r) => r.status === 'pending').length
-                })`,
-                icon: Settings,
-              },
-              { id: 'architecture', labelAr: 'البروتوكول والتوسع', labelEn: 'Protocol & Scale', icon: Layers },
-            ] as const
-          ).map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.id}
-                onClick={() => setTab(item.id)}
-                className={`px-4 py-2 rounded-2xl text-xs font-extrabold flex items-center gap-2 border transition ${
-                  tab === item.id
-                    ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
-                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                }`}
-              >
-                <Icon className="w-4 h-4" />
-                {lang === 'ar' ? item.labelAr : item.labelEn}
-              </button>
-            );
-          })}
-        </div>
+        <div className="max-w-7xl w-full mx-auto px-4 sm:px-6 py-5 space-y-5 flex-1">
 
         {/* Persistence Warning Banner when running on ephemeral container storage */}
         {metrics?.persistence && !metrics.persistence.isPersistent && (
@@ -1806,15 +2015,15 @@ export default function App() {
                 ].map((kpi) => (
                   <div
                     key={kpi.label}
-                    className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm"
+                    className="carto-ops-card bg-white rounded-2xl border border-slate-200/90 p-4"
                   >
                     <div className="text-[11px] font-bold text-slate-500">
                       {kpi.label}
                     </div>
-                    <div className="text-xl font-extrabold text-slate-900 mt-1">
+                    <div className="text-xl font-extrabold text-[#0D132B] mt-1">
                       {kpi.value}
                     </div>
-                    <div className="text-[11px] text-indigo-600 font-semibold mt-0.5">
+                    <div className="text-[11px] text-violet-600 font-bold mt-0.5">
                       {kpi.sub}
                     </div>
                   </div>
@@ -1877,16 +2086,88 @@ export default function App() {
 
         {/* ORDERS */}
         {tab === 'orders' && (
-          <div className="bg-white rounded-3xl border border-slate-200 p-4 shadow-sm overflow-x-auto">
-            <h2 className="font-extrabold text-base text-slate-900 mb-3">
-              {lang === 'ar'
-                ? 'مركز الطلبات والتوجيه الذكي'
-                : 'Orders & Smart Dispatch Center'}
-            </h2>
-            {orders.length === 0 ? (
-              <p className="text-sm text-slate-500 py-8 text-center">
-                {lang === 'ar' ? 'لا توجد طلبات مسجلة حالياً' : 'No orders yet'}
-              </p>
+          <div className="bg-white rounded-3xl border border-slate-200 p-4 sm:p-5 shadow-sm space-y-4 overflow-x-auto animate-carto-up">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-extrabold text-base text-[#0D132B]">
+                  {lang === 'ar'
+                    ? 'مركز الطلبات والتوجيه الذكي'
+                    : 'Orders & Smart Dispatch Center'}
+                </h2>
+                <p className="text-[11px] text-slate-500">
+                  {filteredOrders.length} / {orders.length}{' '}
+                  {lang === 'ar' ? 'طلب معروض' : 'orders shown'}
+                </p>
+              </div>
+              <div className="relative w-full sm:w-72">
+                <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3" />
+                <input
+                  type="text"
+                  value={orderSearch}
+                  onChange={(e) => setOrderSearch(e.target.value)}
+                  placeholder={
+                    lang === 'ar'
+                      ? 'ابحث برقم الطلب، المتجر، العميل...'
+                      : 'Search ID, store, customer, driver...'
+                  }
+                  className="w-full ps-9 pe-8 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold focus:bg-white focus:outline-none focus:ring-2 focus:ring-violet-500/40"
+                />
+                {orderSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setOrderSearch('')}
+                    className="absolute top-1/2 -translate-y-1/2 end-2 p-1 text-slate-400 hover:text-slate-700"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Status Filter Pills */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'all', ar: `الكل (${orders.length})`, en: `All (${orders.length})` },
+                  { id: 'active', ar: `نشطة (${activeOrdersCount})`, en: `Active (${activeOrdersCount})` },
+                  { id: 'pending', ar: 'بانتظار القبول', en: 'Pending / Assigned' },
+                  { id: 'delivered', ar: 'مكتملة', en: 'Delivered' },
+                  { id: 'cancelled', ar: 'ملغاة', en: 'Cancelled' },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setOrderStatusFilter(f.id)}
+                  className={`px-3 py-1.5 rounded-xl text-[11px] font-extrabold border transition ${
+                    orderStatusFilter === f.id
+                      ? 'bg-[#0D132B] text-white border-[#0D132B]'
+                      : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  {lang === 'ar' ? f.ar : f.en}
+                </button>
+              ))}
+            </div>
+
+            {filteredOrders.length === 0 ? (
+              <div className="py-10 text-center space-y-2">
+                <p className="text-sm font-bold text-slate-500">
+                  {lang === 'ar' ? 'لا توجد طلبات مطابقة للفلتر الحالي' : 'No matching orders found'}
+                </p>
+                {(orderSearch || orderStatusFilter !== 'all') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOrderSearch('');
+                      setOrderStatusFilter('all');
+                    }}
+                    className="px-3.5 py-1.5 rounded-xl bg-violet-600 text-white text-xs font-extrabold"
+                  >
+                    {lang === 'ar' ? 'إظهار الكل' : 'Reset Filters'}
+                  </button>
+                )}
+              </div>
             ) : (
               <table className="w-full text-xs text-start border-collapse">
                 <thead>
@@ -1901,9 +2182,27 @@ export default function App() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {orders.map((o) => (
-                    <tr key={o.id} className="hover:bg-slate-50">
-                      <td className="py-3 px-2 font-bold">{o.id}</td>
+                  {filteredOrders.map((o) => {
+                    const minsAgo = Math.max(
+                      0,
+                      Math.round((Date.now() - Date.parse(o.createdAt)) / 60000)
+                    );
+                    return (
+                    <tr key={o.id} className="hover:bg-slate-50 transition">
+                      <td className="py-3 px-2">
+                        <div className="font-mono font-extrabold text-slate-900">{o.id}</div>
+                        <div className="text-[10px] text-slate-400 flex items-center gap-1 mt-0.5">
+                          <Clock className="w-3 h-3" />
+                          <span>
+                            {minsAgo < 60
+                              ? `${minsAgo} ${lang === 'ar' ? 'د' : 'm'}`
+                              : new Date(o.createdAt).toLocaleDateString()}
+                          </span>
+                          {o.routeDistanceKm != null && (
+                            <span className="text-teal-700 font-bold">• {o.routeDistanceKm} km</span>
+                          )}
+                        </div>
+                      </td>
                       <td className="py-3 px-2">
                         {lang === 'ar' ? o.storeNameAr : o.storeNameEn}
                       </td>
@@ -1991,7 +2290,8 @@ export default function App() {
                         )}
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             )}
@@ -4384,6 +4684,7 @@ export default function App() {
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 }

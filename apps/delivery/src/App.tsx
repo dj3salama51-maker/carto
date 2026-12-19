@@ -31,6 +31,7 @@ import {
   VEHICLE_LABELS,
   type AppNotification,
   type DriverAccountSummary,
+  type DriverLedgerTransaction,
   type DriverPayout,
   type DriverProfile,
   type DriverSettlement,
@@ -44,6 +45,7 @@ import {
 } from '@carto/shared';
 import { apiRequest } from './api';
 import { CartoMap, type MapMarker, type MapPolylineSegment } from './components/CartoMap';
+import { EarningsDashboard } from './components/EarningsDashboard';
 import { InstallAppButton } from './components/InstallAppButton';
 
 const SOCKET_URL = import.meta.env.VITE_API_URL ?? '';
@@ -55,7 +57,7 @@ export default function App() {
   );
   const [driver, setDriver] = useState<DriverProfile | null>(null);
   const [orders, setOrders] = useState<Order[]>([]);
-  const [tab, setTab] = useState<'active' | 'history'>('active');
+  const [tab, setTab] = useState<'active' | 'earnings' | 'history'>('active');
 
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [authForm, setAuthForm] = useState({
@@ -83,6 +85,7 @@ export default function App() {
   const [payouts, setPayouts] = useState<DriverPayout[]>([]);
   const [availablePayoutBalance, setAvailablePayoutBalance] = useState<number>(0);
   const [ledgerSummary, setLedgerSummary] = useState<DriverAccountSummary | null>(null);
+  const [ledgerTransactions, setLedgerTransactions] = useState<DriverLedgerTransaction[]>([]);
   const [settlements, setSettlements] = useState<DriverSettlement[]>([]);
   const [payoutForm, setPayoutForm] = useState<{
     amount: number;
@@ -140,9 +143,11 @@ export default function App() {
         })),
         apiRequest<{
           summary: DriverAccountSummary | null;
+          transactions: DriverLedgerTransaction[];
           settlements: DriverSettlement[];
         }>('/api/drivers/me/ledger', {}, token).catch(() => ({
           summary: null,
+          transactions: [],
           settlements: [],
         })),
         apiRequest<{ notifications: AppNotification[]; unreadCount: number }>(
@@ -156,6 +161,7 @@ export default function App() {
       setPayouts(payoutRes.payouts);
       setAvailablePayoutBalance(payoutRes.balance.availableForPayout);
       setLedgerSummary(ledgerRes.summary);
+      setLedgerTransactions(ledgerRes.transactions ?? []);
       setSettlements(ledgerRes.settlements);
       setNotifications(notifRes.notifications);
       setUnreadNotifs(notifRes.unreadCount);
@@ -1072,7 +1078,7 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-100 pb-10">
+    <div className="min-h-screen carto-captain-mesh pb-28">
       {toast && (
         <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 bg-slate-900 text-white px-4 py-2.5 rounded-2xl shadow-2xl text-xs sm:text-sm font-bold flex items-center gap-2 border border-slate-700">
           <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
@@ -1237,21 +1243,36 @@ export default function App() {
         </div>
       </header>
 
-      <main className="max-w-4xl mx-auto px-4 py-4 space-y-4">
-        <div className="grid grid-cols-2 gap-2 bg-white p-1.5 rounded-2xl border border-slate-200 shadow-sm">
+      <main className="max-w-4xl mx-auto px-3 sm:px-4 py-4 space-y-4">
+        <div className="hidden sm:grid grid-cols-3 gap-2 bg-white p-1.5 rounded-2xl border border-slate-200 shadow-sm">
           <button
             onClick={() => setTab('active')}
-            className={`py-2.5 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 ${
-              tab === 'active' ? 'bg-slate-900 text-white' : 'text-slate-500'
+            className={`py-2.5 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition ${
+              tab === 'active'
+                ? 'bg-[#0D132B] text-white shadow-sm'
+                : 'text-slate-500 hover:bg-slate-50'
             }`}
           >
             <Radar className="w-4 h-4" />
             {lang === 'ar' ? 'الرادار والرحلة الحالية' : 'Radar & Active Trip'}
           </button>
           <button
+            onClick={() => setTab('earnings')}
+            className={`py-2.5 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition ${
+              tab === 'earnings'
+                ? 'bg-[#0D132B] text-white shadow-sm'
+                : 'text-slate-500 hover:bg-slate-50'
+            }`}
+          >
+            <Wallet className="w-4 h-4" />
+            {lang === 'ar' ? 'الأرباح والحساب' : 'Earnings & Ledger'}
+          </button>
+          <button
             onClick={() => setTab('history')}
-            className={`py-2.5 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 ${
-              tab === 'history' ? 'bg-slate-900 text-white' : 'text-slate-500'
+            className={`py-2.5 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition ${
+              tab === 'history'
+                ? 'bg-[#0D132B] text-white shadow-sm'
+                : 'text-slate-500 hover:bg-slate-50'
             }`}
           >
             <History className="w-4 h-4" />
@@ -1263,16 +1284,33 @@ export default function App() {
 
         {tab === 'active' && (
           <>
-            {/* Incoming Nearest-Driver Offer with Countdown */}
+            {/* Incoming Nearest-Driver Offer with Pulsing Radar */}
             {incomingOrder && (
-              <div className="bg-amber-50 border-2 border-amber-400 rounded-3xl p-5 shadow-xl space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="px-3 py-1 rounded-full bg-amber-500 text-slate-950 text-xs font-extrabold animate-pulse">
-                    {lang === 'ar'
-                      ? `🔔 طلب جديد — أنت الأقرب (${countdownSec}ث)`
-                      : `🔔 Nearest Match (${countdownSec}s)`}
-                  </span>
-                  <span className="font-extrabold text-base text-emerald-700 flex items-center gap-1">
+              <div className="bg-gradient-to-br from-amber-50 via-white to-orange-50 border-2 border-amber-400 rounded-[28px] p-5 shadow-2xl space-y-3 animate-carto-offer">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="px-3 py-1 rounded-full bg-amber-500 text-slate-950 text-xs font-extrabold animate-pulse">
+                      {lang === 'ar'
+                        ? `🔔 طلب قريب (${countdownSec}ث)`
+                        : `🔔 Nearby Offer (${countdownSec}s)`}
+                    </span>
+                    <span
+                      className={`px-2.5 py-1 rounded-full text-[10px] font-extrabold ${
+                        incomingOrder.paymentMethod === 'cash'
+                          ? 'bg-amber-200 text-amber-950'
+                          : 'bg-emerald-100 text-emerald-800'
+                      }`}
+                    >
+                      {incomingOrder.paymentMethod === 'cash'
+                        ? lang === 'ar'
+                          ? `💵 تحصيل كاش (${incomingOrder.total} ج.م)`
+                          : `💵 Cash COD (${incomingOrder.total})`
+                        : lang === 'ar'
+                        ? '✅ مدفوع مسبقاً'
+                        : '✅ Prepaid'}
+                    </span>
+                  </div>
+                  <span className="font-extrabold text-lg text-emerald-700 flex items-center gap-1">
                     <DollarSign className="w-4 h-4" />+{incomingOrder.deliveryFee}{' '}
                     {lang === 'ar' ? 'ج.م' : 'EGP'}
                     {(incomingOrder.tipAmount ?? 0) > 0 && (
@@ -1348,44 +1386,127 @@ export default function App() {
               </div>
             )}
 
-            {/* Active Delivery Control Card */}
-            {activeOrder && (
-              <div className="bg-white rounded-3xl border border-slate-200 p-5 shadow-md space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <span className="text-xs font-bold text-slate-400">
-                      {activeOrder.id}
-                    </span>
-                    <h3 className="font-extrabold text-lg text-slate-900">
-                      {lang === 'ar'
-                        ? activeOrder.storeNameAr
-                        : activeOrder.storeNameEn}
-                    </h3>
+            {/* Active Delivery Control Cockpit */}
+            {activeOrder && (() => {
+              const steps: Array<{ id: OrderStatus; ar: string; en: string }> = [
+                { id: 'accepted', ar: 'للمتجر', en: 'To Store' },
+                { id: 'picked_up', ar: 'استُلم', en: 'Picked Up' },
+                { id: 'on_the_way', ar: 'في الطريق', en: 'En Route' },
+                { id: 'delivered', ar: 'تم التسليم', en: 'Delivered' },
+              ];
+              const stageIdx =
+                activeOrder.status === 'accepted' || activeOrder.status === 'preparing'
+                  ? 0
+                  : activeOrder.status === 'picked_up'
+                  ? 1
+                  : activeOrder.status === 'on_the_way'
+                  ? 2
+                  : 3;
+
+              return (
+                <div className="carto-cockpit-card bg-white rounded-[28px] border border-slate-200 p-5 space-y-4 animate-carto-up">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="text-[11px] font-mono font-bold text-slate-400">
+                        {activeOrder.id}
+                      </span>
+                      <h3 className="font-extrabold text-lg text-slate-900">
+                        {lang === 'ar'
+                          ? activeOrder.storeNameAr
+                          : activeOrder.storeNameEn}
+                      </h3>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="px-3 py-1 rounded-full bg-emerald-100 text-emerald-800 text-xs font-extrabold">
+                        {lang === 'ar'
+                          ? ORDER_STATUS_LABELS[activeOrder.status].ar
+                          : ORDER_STATUS_LABELS[activeOrder.status].en}
+                      </span>
+                      <span
+                        className={`px-2.5 py-1 rounded-full text-[10px] font-extrabold ${
+                          activeOrder.paymentMethod === 'cash'
+                            ? 'bg-amber-100 text-amber-900'
+                            : 'bg-violet-100 text-violet-800'
+                        }`}
+                      >
+                        {activeOrder.paymentMethod === 'cash'
+                          ? `${lang === 'ar' ? '💵 تحصيل' : '💵 COD'} ${activeOrder.total}`
+                          : lang === 'ar'
+                          ? '✅ مدفوع'
+                          : '✅ Paid'}
+                      </span>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <span className="px-3 py-1 rounded-full bg-emerald-100 text-emerald-800 text-xs font-extrabold">
-                      {lang === 'ar'
-                        ? ORDER_STATUS_LABELS[activeOrder.status].ar
-                        : ORDER_STATUS_LABELS[activeOrder.status].en}
-                    </span>
+
+                  {/* 4-Step Visual Trip Stepper */}
+                  <div className="grid grid-cols-4 gap-1.5 bg-slate-50 rounded-2xl p-2.5 border border-slate-200/80">
+                    {steps.map((s, idx) => (
+                      <div key={s.id} className="space-y-1 text-center">
+                        <div
+                          className={`h-2 rounded-full transition-all ${
+                            idx < stageIdx
+                              ? 'bg-emerald-600'
+                              : idx === stageIdx
+                              ? 'bg-violet-600 animate-pulse'
+                              : 'bg-slate-200'
+                          }`}
+                        />
+                        <div
+                          className={`text-[10px] font-extrabold ${
+                            idx <= stageIdx ? 'text-slate-900' : 'text-slate-400'
+                          }`}
+                        >
+                          {lang === 'ar' ? s.ar : s.en}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Quick Captain Action Strip */}
+                  <div className="grid grid-cols-3 gap-2">
                     <button
                       onClick={() => setChatOpen(true)}
-                      className="px-3 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold flex items-center gap-1.5"
+                      className="py-2.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold flex items-center justify-center gap-1.5"
                     >
                       <MessageSquare className="w-3.5 h-3.5 text-emerald-400" />
-                      {lang === 'ar' ? 'محادثة العميل' : 'Chat'} (
-                      {chatMessages.length})
+                      {lang === 'ar' ? 'محادثة' : 'Chat'} ({chatMessages.length})
                     </button>
-                    {activeOrder.customerPhone && (
+                    {activeOrder.customerPhone ? (
                       <a
                         href={`tel:${activeOrder.customerPhone}`}
-                        className="p-2 rounded-xl bg-slate-100 text-slate-700"
+                        className="py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-900 text-xs font-extrabold flex items-center justify-center gap-1.5"
                       >
-                        <Phone className="w-4 h-4" />
+                        <Phone className="w-3.5 h-3.5 text-teal-600" />
+                        {lang === 'ar' ? 'اتصال' : 'Call'}
                       </a>
+                    ) : (
+                      <div />
                     )}
+                    <button
+                      onClick={() => {
+                        const next = !autoDriving;
+                        if (next) setManualOverride(true);
+                        setAutoDriving(next);
+                      }}
+                      className={`py-2.5 rounded-2xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition ${
+                        autoDriving
+                          ? 'bg-orange-500 text-white shadow'
+                          : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                      }`}
+                    >
+                      {autoDriving ? (
+                        <>
+                          <PauseCircle className="w-3.5 h-3.5" />
+                          {lang === 'ar' ? 'إيقاف' : 'Pause'}
+                        </>
+                      ) : (
+                        <>
+                          <PlayCircle className="w-3.5 h-3.5" />
+                          {lang === 'ar' ? 'سير GPS' : 'Auto GPS'}
+                        </>
+                      )}
+                    </button>
                   </div>
-                </div>
 
                 {/* Structured Address Details */}
                 <div className="text-xs text-slate-700 space-y-1.5 bg-slate-50 p-3.5 rounded-2xl border border-slate-200">
@@ -1436,41 +1557,12 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Auto-Drive + Status Action Buttons */}
+                {/* Primary Thumb-Friendly Next-Step Action */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <button
-                    onClick={() => {
-                      const next = !autoDriving;
-                      if (next) setManualOverride(true);
-                      setAutoDriving(next);
-                    }}
-                    className={`py-3 rounded-2xl text-xs font-extrabold flex items-center justify-center gap-2 transition shadow ${
-                      autoDriving
-                        ? 'bg-orange-500 text-white'
-                        : 'bg-slate-900 text-white hover:bg-slate-800'
-                    }`}
-                  >
-                    {autoDriving ? (
-                      <>
-                        <PauseCircle className="w-4 h-4" />
-                        {lang === 'ar'
-                          ? 'إيقاف القيادة التلقائية (GPS)'
-                          : 'Pause Auto-Drive GPS'}
-                      </>
-                    ) : (
-                      <>
-                        <PlayCircle className="w-4 h-4 text-emerald-400" />
-                        {lang === 'ar'
-                          ? 'تشغيل القيادة التلقائية الحية بالـ GPS'
-                          : 'Start Smooth Auto-Drive GPS'}
-                      </>
-                    )}
-                  </button>
-
                   {activeOrder.status === 'accepted' && (
                     <button
                       onClick={() => handleAdvanceStatus(activeOrder.id, 'preparing')}
-                      className="py-3 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold"
+                      className="py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-extrabold shadow-md active:scale-[0.98] transition"
                     >
                       {lang === 'ar'
                         ? 'وصلت المتجر (جاري التجهيز)'
@@ -1481,31 +1573,32 @@ export default function App() {
                     activeOrder.status === 'preparing') && (
                     <button
                       onClick={() => handleAdvanceStatus(activeOrder.id, 'picked_up')}
-                      className="py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold"
+                      className="py-3.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-extrabold shadow-md active:scale-[0.98] transition"
                     >
-                      {lang === 'ar' ? 'تم استلام الطلب' : 'Mark Picked Up'}
+                      {lang === 'ar' ? '📦 تم استلام الطلب' : '📦 Mark Picked Up'}
                     </button>
                   )}
                   {activeOrder.status === 'picked_up' && (
                     <button
                       onClick={() => handleAdvanceStatus(activeOrder.id, 'on_the_way')}
-                      className="py-3 rounded-2xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold"
+                      className="py-3.5 rounded-2xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs sm:text-sm font-extrabold shadow-md active:scale-[0.98] transition"
                     >
-                      {lang === 'ar' ? 'في الطريق للعميل' : 'On The Way'}
+                      {lang === 'ar' ? '🛵 انطلقت للعميل' : '🛵 On The Way'}
                     </button>
                   )}
                   {(activeOrder.status === 'picked_up' ||
                     activeOrder.status === 'on_the_way') && (
                     <button
                       onClick={() => handleAdvanceStatus(activeOrder.id, 'delivered')}
-                      className="py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-md"
+                      className="py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold shadow-lg active:scale-[0.98] transition"
                     >
                       {lang === 'ar' ? '✅ تم التسليم للعميل' : '✅ Mark Delivered'}
                     </button>
                   )}
                 </div>
               </div>
-            )}
+              );
+            })()}
 
             {/* Live GPS Map */}
             <div className="bg-white rounded-3xl border border-slate-200 p-4 shadow-sm space-y-3">
@@ -1587,10 +1680,62 @@ export default function App() {
           </>
         )}
 
+        {tab === 'earnings' && (
+          <EarningsDashboard
+            lang={lang}
+            driver={driver}
+            summary={ledgerSummary}
+            transactions={ledgerTransactions}
+            settlements={settlements}
+            payouts={payouts}
+            availableForPayout={availablePayoutBalance}
+            onOpenPayoutModal={() => setPayoutModalOpen(true)}
+          />
+        )}
+
         {tab === 'history' && (
-          <div className="space-y-2.5">
+          <div className="space-y-3 animate-carto-up">
+            {historyOrders.length > 0 && (
+              <div className="grid grid-cols-3 gap-2">
+                <div className="bg-white rounded-2xl border border-slate-200 p-3 text-center shadow-sm">
+                  <div className="text-base font-extrabold text-slate-900">
+                    {historyOrders.filter((o) => o.status === 'delivered').length}
+                  </div>
+                  <div className="text-[10px] font-bold text-slate-500">
+                    {lang === 'ar' ? 'رحلات مكتملة' : 'Completed'}
+                  </div>
+                </div>
+                <div className="bg-white rounded-2xl border border-slate-200 p-3 text-center shadow-sm">
+                  <div className="text-base font-extrabold text-emerald-700">
+                    {Math.round(
+                      historyOrders
+                        .filter((o) => o.status === 'delivered')
+                        .reduce((sum, o) => sum + o.deliveryFee + (o.tipAmount ?? 0), 0)
+                    )}{' '}
+                    EGP
+                  </div>
+                  <div className="text-[10px] font-bold text-slate-500">
+                    {lang === 'ar' ? 'رسوم وإكراميات' : 'Fees + Tips'}
+                  </div>
+                </div>
+                <div className="bg-white rounded-2xl border border-slate-200 p-3 text-center shadow-sm">
+                  <div className="text-base font-extrabold text-teal-700">
+                    {Math.round(
+                      historyOrders
+                        .filter((o) => o.status === 'delivered')
+                        .reduce((sum, o) => sum + (o.routeDistanceKm ?? 0), 0) * 10
+                    ) / 10}{' '}
+                    km
+                  </div>
+                  <div className="text-[10px] font-bold text-slate-500">
+                    {lang === 'ar' ? 'المسافات' : 'Road Km'}
+                  </div>
+                </div>
+              </div>
+            )}
+
             {historyOrders.length === 0 ? (
-              <div className="bg-white rounded-3xl border border-slate-200 p-8 text-center text-sm text-slate-500">
+              <div className="bg-white rounded-3xl border border-slate-200 p-10 text-center text-sm text-slate-500">
                 {lang === 'ar'
                   ? 'لا توجد رحلات مكتملة بعد'
                   : 'No completed deliveries yet'}
@@ -1599,20 +1744,34 @@ export default function App() {
               historyOrders.map((order) => (
                 <div
                   key={order.id}
-                  className="bg-white rounded-2xl border border-slate-200 p-4 flex items-center justify-between"
+                  className="bg-white rounded-2xl border border-slate-200 p-4 flex items-center justify-between gap-3 shadow-sm"
                 >
-                  <div>
-                    <div className="text-xs font-bold text-slate-400">{order.id}</div>
-                    <div className="font-bold text-sm text-slate-900">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-400">
+                      <span className="font-mono">{order.id}</span>
+                      {order.routeDistanceKm != null && (
+                        <span className="text-teal-700">• {order.routeDistanceKm} km</span>
+                      )}
+                    </div>
+                    <div className="font-extrabold text-sm text-slate-900 truncate">
                       {lang === 'ar' ? order.storeNameAr : order.storeNameEn}
                     </div>
-                    <div className="text-xs text-slate-500">{order.deliveryAddress}</div>
-                  </div>
-                  <div className="text-end">
-                    <div className="font-extrabold text-sm text-emerald-700">
-                      +{order.deliveryFee} {lang === 'ar' ? 'ج.م' : 'EGP'}
+                    <div className="text-xs text-slate-500 truncate">
+                      {order.deliveryAddress}
                     </div>
-                    <span className="text-[11px] font-bold text-slate-500">
+                  </div>
+                  <div className="text-end shrink-0">
+                    <div className="font-extrabold text-sm text-emerald-700">
+                      +{order.deliveryFee + (order.tipAmount ?? 0)}{' '}
+                      {lang === 'ar' ? 'ج.م' : 'EGP'}
+                    </div>
+                    <span
+                      className={`inline-block mt-0.5 px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                        order.status === 'delivered'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-rose-100 text-rose-700'
+                      }`}
+                    >
                       {lang === 'ar'
                         ? ORDER_STATUS_LABELS[order.status].ar
                         : ORDER_STATUS_LABELS[order.status].en}
@@ -1904,6 +2063,60 @@ export default function App() {
           </div>
         </div>
       )}
+      {/* Floating Mobile Captain Dock */}
+      <nav className="sm:hidden fixed bottom-3 inset-x-3 z-40 rounded-3xl bg-[#0D132B]/95 backdrop-blur-xl border border-emerald-400/25 shadow-[0_18px_40px_-8px_rgba(13,19,43,0.65)] pb-safe">
+        <div className="grid grid-cols-3 py-1.5 px-1.5">
+          {(
+            [
+              {
+                id: 'active',
+                label: lang === 'ar' ? 'الرادار والرحلة' : 'Trip',
+                icon: Radar,
+                dot: Boolean(incomingOrder || activeOrder),
+              },
+              {
+                id: 'earnings',
+                label: lang === 'ar' ? 'الأرباح والحساب' : 'Earnings',
+                icon: Wallet,
+                dot: false,
+              },
+              {
+                id: 'history',
+                label: lang === 'ar' ? 'السجل' : 'History',
+                icon: History,
+                dot: false,
+              },
+            ] as const
+          ).map((item) => {
+            const Icon = item.icon;
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                className={`relative flex flex-col items-center justify-center py-1 text-[10px] font-extrabold transition ${
+                  active ? 'text-emerald-300' : 'text-slate-400'
+                }`}
+              >
+                <span
+                  className={`flex items-center justify-center w-10 h-8 rounded-2xl mb-0.5 transition-all ${
+                    active
+                      ? '-translate-y-1 bg-gradient-to-br from-emerald-500 to-teal-400 text-slate-950 shadow-lg'
+                      : ''
+                  }`}
+                >
+                  <Icon className="w-4 h-4" />
+                </span>
+                <span>{item.label}</span>
+                {item.dot && (
+                  <span className="absolute top-0.5 end-6 w-2.5 h-2.5 rounded-full bg-amber-400 animate-ping" />
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </nav>
     </div>
   );
 }
